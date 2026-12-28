@@ -1,0 +1,496 @@
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import tkinter as tk
+from tkinter import ttk, messagebox
+from typing import Optional
+
+import serial.tools.list_ports
+
+from rt95_protocol import RT95Protocol, RT95Key, RT95Status
+
+
+APP_TITLE = "RT-95 Control"
+STATUS_POLL_SECONDS = 2.0
+
+
+class RT95GUI(tk.Tk):
+    def __init__(self):
+        super().__init__()
+
+        self.title(APP_TITLE)
+        self.geometry("650x590")
+        self.minsize(570, 540)
+
+        self.radio: Optional[RT95Protocol] = None
+        self.connected = False
+
+        self.ui_events: queue.Queue = queue.Queue()
+        self.command_queue: queue.Queue = queue.Queue()
+        self.worker_thread: Optional[threading.Thread] = None
+        self.worker_running = threading.Event()
+
+        self.status_poll_after_id = None
+        self.event_poll_after_id = None
+        self.status_request_pending = False
+
+        self.connection_text = tk.StringVar(value="Disconnected")
+        self.port_text = tk.StringVar()
+        self.vfo_text = tk.StringVar(value="—")
+        self.cos_a_text = tk.StringVar(value="—")
+        self.cos_b_text = tk.StringVar(value="—")
+        self.last_command_text = tk.StringVar(value="No commands sent")
+        self.last_result_text = tk.StringVar(value="No status received yet")
+        self.activity_text = tk.StringVar(value="Select the programming cable's COM port.")
+
+        self._configure_style()
+        self._build_ui()
+        self.refresh_ports()
+
+        self.event_poll_after_id = self.after(50, self._process_ui_events)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _configure_style(self):
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+
+        style.configure("Title.TLabel", font=("Segoe UI", 17, "bold"))
+        style.configure("Section.TLabelframe.Label", font=("Segoe UI", 10, "bold"))
+        style.configure("StatusValue.TLabel", font=("Segoe UI", 15, "bold"))
+        style.configure("Key.TButton", font=("Segoe UI", 12, "bold"), padding=(8, 10))
+        style.configure("Action.TButton", font=("Segoe UI", 10, "bold"), padding=(10, 7))
+        style.configure("Muted.TLabel", foreground="#666666")
+
+    def _build_ui(self):
+        root = ttk.Frame(self, padding=14)
+        root.pack(fill=tk.BOTH, expand=True)
+
+        header = ttk.Frame(root)
+        header.pack(fill=tk.X, pady=(0, 12))
+        ttk.Label(header, text="Retevis RT-95", style="Title.TLabel").pack(side=tk.LEFT)
+        ttk.Label(header, text="Control Panel  •  v0.1", style="Muted.TLabel").pack(
+            side=tk.RIGHT, anchor=tk.S
+        )
+
+        connection = ttk.LabelFrame(
+            root, text="Connection", padding=10, style="Section.TLabelframe"
+        )
+        connection.pack(fill=tk.X, pady=(0, 10))
+
+        ttk.Label(connection, text="Serial port:").grid(row=0, column=0, sticky=tk.W)
+        self.port_combo = ttk.Combobox(
+            connection, textvariable=self.port_text, state="readonly", width=18
+        )
+        self.port_combo.grid(row=0, column=1, padx=(8, 6), sticky=tk.W)
+
+        ttk.Button(connection, text="Refresh", command=self.refresh_ports).grid(
+            row=0, column=2, padx=4
+        )
+
+        self.connect_button = ttk.Button(
+            connection, text="Connect", style="Action.TButton", command=self.connect_radio
+        )
+        self.connect_button.grid(row=0, column=3, padx=(10, 4))
+
+        self.disconnect_button = ttk.Button(
+            connection, text="Disconnect", command=self.disconnect_radio, state=tk.DISABLED
+        )
+        self.disconnect_button.grid(row=0, column=4, padx=4)
+
+        ttk.Label(connection, text="State:").grid(
+            row=1, column=0, sticky=tk.W, pady=(9, 0)
+        )
+        self.connection_indicator = ttk.Label(
+            connection, textvariable=self.connection_text, font=("Segoe UI", 10, "bold")
+        )
+        self.connection_indicator.grid(
+            row=1, column=1, columnspan=4, sticky=tk.W, pady=(9, 0)
+        )
+
+        status_frame = ttk.LabelFrame(
+            root, text="Radio status", padding=10, style="Section.TLabelframe"
+        )
+        status_frame.pack(fill=tk.X, pady=(0, 10))
+
+        status_grid = ttk.Frame(status_frame)
+        status_grid.pack(fill=tk.X)
+
+        self._status_cell(status_grid, "Selected VFO", self.vfo_text, 0, 0)
+        self._status_cell(status_grid, "COS A", self.cos_a_text, 0, 1)
+        self._status_cell(status_grid, "COS B", self.cos_b_text, 0, 2)
+
+        ttk.Button(
+            status_frame, text="Request status now", command=self.request_status
+        ).pack(anchor=tk.E, pady=(8, 0))
+
+        keypad_frame = ttk.LabelFrame(
+            root, text="Radio keypad", padding=10, style="Section.TLabelframe"
+        )
+        keypad_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+        keypad = ttk.Frame(keypad_frame)
+        keypad.pack(anchor=tk.CENTER, pady=4)
+
+        key_layout = [
+            [("1", "1"), ("2", "2"), ("3", "3")],
+            [("4", "4"), ("5", "5"), ("6", "6")],
+            [("7", "7"), ("8", "8"), ("9", "9")],
+            [("*", "*"), ("0", "0"), ("#", "#")],
+        ]
+
+        for row_index, row in enumerate(key_layout):
+            for col_index, (label, key) in enumerate(row):
+                ttk.Button(
+                    keypad,
+                    text=label,
+                    style="Key.TButton",
+                    width=8,
+                    command=lambda value=key: self.send_key(value),
+                    state=tk.DISABLED,
+                ).grid(row=row_index, column=col_index, padx=5, pady=5, sticky="nsew")
+
+        # Keep references so connection state can enable/disable every key.
+        self.key_buttons = []
+        for child in keypad.winfo_children():
+            self.key_buttons.append(child)
+
+        special = ttk.Frame(keypad_frame)
+        special.pack(anchor=tk.CENTER, pady=(8, 0))
+
+        self.a_pa_button = ttk.Button(
+            special, text="A / PA", style="Action.TButton",
+            command=lambda: self.send_key(RT95Key.A_PA), state=tk.DISABLED, width=12
+        )
+        self.a_pa_button.pack(side=tk.LEFT, padx=5)
+
+        self.ab_button = ttk.Button(
+            special, text="A / B", style="Action.TButton",
+            command=self.toggle_vfo, state=tk.DISABLED, width=12
+        )
+        self.ab_button.pack(side=tk.LEFT, padx=5)
+
+        self.special_buttons = [self.a_pa_button, self.ab_button]
+
+        activity = ttk.LabelFrame(
+            root, text="Activity", padding=10, style="Section.TLabelframe"
+        )
+        activity.pack(fill=tk.X)
+
+        ttk.Label(activity, textvariable=self.last_command_text).pack(anchor=tk.W)
+        ttk.Label(
+            activity, textvariable=self.last_result_text, style="Muted.TLabel"
+        ).pack(anchor=tk.W, pady=(3, 0))
+        ttk.Label(
+            activity, textvariable=self.activity_text, style="Muted.TLabel",
+            wraplength=590
+        ).pack(anchor=tk.W, pady=(6, 0))
+
+    @staticmethod
+    def _status_cell(parent, caption, variable, row, column):
+        cell = ttk.Frame(parent, padding=(8, 2))
+        cell.grid(row=row, column=column, sticky=tk.W + tk.E)
+        ttk.Label(cell, text=caption, style="Muted.TLabel").pack(anchor=tk.W)
+        ttk.Label(cell, textvariable=variable, style="StatusValue.TLabel").pack(
+            anchor=tk.W, pady=(2, 0)
+        )
+
+    def refresh_ports(self):
+        ports = sorted(
+            serial.tools.list_ports.comports(),
+            key=lambda item: item.device
+        )
+        values = [f"{port.device} — {port.description}" for port in ports]
+        self.port_combo["values"] = values
+
+        if values:
+            current = self.port_text.get()
+            matching = next((value for value in values if value.startswith(current + " —")), None)
+            self.port_text.set(matching or values[0])
+            self.activity_text.set(f"Found {len(values)} serial port(s).")
+        else:
+            self.port_text.set("")
+            self.activity_text.set("No serial ports detected. Check the programming cable.")
+
+    def _selected_port(self) -> Optional[str]:
+        value = self.port_text.get().strip()
+        if not value:
+            return None
+        return value.split(" — ", 1)[0].strip()
+
+    def connect_radio(self):
+        port = self._selected_port()
+        if not port:
+            messagebox.showwarning("No serial port", "Select the RT-95 programming cable's COM port.")
+            return
+
+        self.connect_button.configure(state=tk.DISABLED)
+        self.activity_text.set(f"Connecting to {port}...")
+        threading.Thread(
+            target=self._connect_worker, args=(port,), daemon=True
+        ).start()
+
+    def _connect_worker(self, port: str):
+        radio = RT95Protocol(
+            port=port,
+            baudrate=9600,
+            min_tx_interval=0.1,
+            raw_log_path="rt95_raw_serial.log",
+        )
+        radio.on_status = lambda status: self.ui_events.put(("status", status))
+        radio.on_error = lambda error: self.ui_events.put(("error", str(error)))
+        radio.on_frame = lambda kind, frame: self.ui_events.put(("frame", kind, frame))
+
+        try:
+            radio.connect()
+            self.ui_events.put(("connected", radio))
+        except Exception as exc:
+            try:
+                radio.disconnect()
+            except Exception:
+                pass
+            self.ui_events.put(("connect_failed", str(exc)))
+
+    def _handle_connected(self, radio: RT95Protocol):
+        self.radio = radio
+        self.connected = True
+        self.worker_running.set()
+
+        self.connection_text.set(f"Connected — {radio.port} @ 9600 8N1")
+        self.connect_button.configure(state=tk.DISABLED)
+        self.disconnect_button.configure(state=tk.NORMAL)
+        self.port_combo.configure(state=tk.DISABLED)
+        self._set_keypad_state(tk.NORMAL)
+        self.activity_text.set("Connected. Requesting initial radio status...")
+
+        self.worker_thread = threading.Thread(
+            target=self._command_worker, name="RT95-GUI-TX", daemon=True
+        )
+        self.worker_thread.start()
+
+        self._enqueue_status_request()
+        self._schedule_status_poll()
+
+    def _command_worker(self):
+        while self.worker_running.is_set():
+            try:
+                task = self.command_queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+
+            if task is None:
+                self.command_queue.task_done()
+                break
+
+            kind, value = task
+            try:
+                if self.radio is None or not self.radio.connected:
+                    raise ConnectionError("Radio is disconnected")
+
+                if kind == "key":
+                    self.radio.send_key(value)
+                    label = self._key_label(value)
+                    self.ui_events.put(("command_sent", f"Key {label} transmitted"))
+                elif kind == "status":
+                    status = self.radio.request_status(timeout=2.0)
+                    self.ui_events.put(("status_request_complete", status))
+                elif kind == "toggle_vfo":
+                    self.radio.toggle_vfo()
+                    self.ui_events.put((
+                        "command_sent",
+                        "A/B toggle transmitted; waiting for status confirmation"
+                    ))
+                    # Give the radio time to process the toggle before querying it.
+                    time.sleep(0.35)
+                    # Query after the toggle; status is authoritative.
+                    status = self.radio.request_status(timeout=2.0)
+                    self.ui_events.put(("status_request_complete", status))
+            except Exception as exc:
+                self.ui_events.put(("command_error", str(exc)))
+            finally:
+                if kind == "status":
+                    self.ui_events.put(("status_pending", False))
+                self.command_queue.task_done()
+
+    @staticmethod
+    def _key_label(key):
+        if isinstance(key, RT95Key):
+            if key == RT95Key.STAR:
+                return "*"
+            if key == RT95Key.HASH:
+                return "#"
+            if key == RT95Key.A_PA:
+                return "A/PA"
+            if key == RT95Key.A_B:
+                return "A/B"
+            return chr(key.value)
+        return str(key)
+
+    def _enqueue_status_request(self):
+        if not self.connected or self.status_request_pending:
+            return
+        self.status_request_pending = True
+        self.command_queue.put(("status", None))
+
+    def request_status(self):
+        if not self.connected:
+            return
+        self._enqueue_status_request()
+
+    def _schedule_status_poll(self):
+        if self.connected:
+            self.status_poll_after_id = self.after(
+                int(STATUS_POLL_SECONDS * 1000), self._periodic_status_poll
+            )
+
+    def _periodic_status_poll(self):
+        self._enqueue_status_request()
+        self._schedule_status_poll()
+
+    def send_key(self, key):
+        if not self.connected:
+            return
+        self.command_queue.put(("key", key))
+        self.last_command_text.set(f"Queued: key {self._key_label(key)}")
+        self.activity_text.set("Key command queued for transmission.")
+
+    def toggle_vfo(self):
+        if not self.connected:
+            return
+        self.command_queue.put(("toggle_vfo", None))
+        self.last_command_text.set("Queued: A/B toggle")
+        self.activity_text.set("A/B toggle queued. The selected VFO will update only after status confirmation.")
+
+    def _set_keypad_state(self, state):
+        for button in self.key_buttons + self.special_buttons:
+            button.configure(state=state)
+
+    def disconnect_radio(self):
+        if not self.connected:
+            return
+
+        self.connected = False
+        self.worker_running.clear()
+        self.status_request_pending = False
+
+        if self.status_poll_after_id is not None:
+            self.after_cancel(self.status_poll_after_id)
+            self.status_poll_after_id = None
+
+        # A sentinel wakes the worker if it is waiting for work.
+        self.command_queue.put(None)
+
+        radio = self.radio
+        self.radio = None
+
+        threading.Thread(
+            target=self._disconnect_worker, args=(radio,), daemon=True
+        ).start()
+
+        self.connection_text.set("Disconnecting...")
+        self.disconnect_button.configure(state=tk.DISABLED)
+        self._set_keypad_state(tk.DISABLED)
+
+    def _disconnect_worker(self, radio):
+        if radio is not None:
+            radio.disconnect()
+        self.ui_events.put(("disconnected", None))
+
+    def _handle_disconnected(self):
+        self.connection_text.set("Disconnected")
+        self.connect_button.configure(state=tk.NORMAL)
+        self.disconnect_button.configure(state=tk.DISABLED)
+        self.port_combo.configure(state="readonly")
+        self.vfo_text.set("—")
+        self.cos_a_text.set("—")
+        self.cos_b_text.set("—")
+        self.last_result_text.set("No status received")
+        self.activity_text.set("Disconnected.")
+
+    def _process_ui_events(self):
+        try:
+            while True:
+                event = self.ui_events.get_nowait()
+                kind = event[0]
+
+                if kind == "connected":
+                    self._handle_connected(event[1])
+
+                elif kind == "connect_failed":
+                    self.connect_button.configure(state=tk.NORMAL)
+                    self.connection_text.set("Disconnected")
+                    self.activity_text.set(f"Connection failed: {event[1]}")
+                    messagebox.showerror("Connection failed", event[1])
+
+                elif kind == "disconnected":
+                    self._handle_disconnected()
+
+                elif kind == "status":
+                    self._display_status(event[1])
+
+                elif kind == "status_request_complete":
+                    # The on_status callback normally already updated the UI.
+                    self._display_status(event[1])
+
+                elif kind == "status_pending":
+                    self.status_request_pending = event[1]
+
+                elif kind == "command_sent":
+                    self.last_command_text.set(event[1])
+                    self.activity_text.set("Command transmitted. This does not by itself confirm radio execution.")
+
+                elif kind == "command_error":
+                    self.activity_text.set(f"Command error: {event[1]}")
+
+                elif kind == "error":
+                    self.activity_text.set(f"Serial receive error: {event[1]}")
+
+                elif kind == "frame":
+                    # Frame details are available for diagnostics; avoid flooding the UI.
+                    pass
+
+        except queue.Empty:
+            pass
+
+        self.event_poll_after_id = self.after(50, self._process_ui_events)
+
+    def _display_status(self, status: RT95Status):
+        self.vfo_text.set(status.selected_vfo)
+        self.cos_a_text.set("ACTIVE" if status.is_receiving_a else "0")
+        self.cos_b_text.set("ACTIVE" if status.is_receiving_b else "0")
+        self.last_result_text.set(
+            f"Confirmed status received — VFO {status.selected_vfo}"
+        )
+        self.activity_text.set("Radio status updated from a valid status frame.")
+
+    def _on_close(self):
+        if self.status_poll_after_id is not None:
+            self.after_cancel(self.status_poll_after_id)
+
+        self.connected = False
+        self.worker_running.clear()
+
+        radio = self.radio
+        self.radio = None
+
+        if radio is not None:
+            threading.Thread(target=radio.disconnect, daemon=True).start()
+
+        self.destroy()
+
+
+def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    app = RT95GUI()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()
