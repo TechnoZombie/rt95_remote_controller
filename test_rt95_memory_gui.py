@@ -2,13 +2,36 @@ import queue
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
-from rt95_gui import RT95GUI
+from rt95_gui import RT95GUI, STATUS_POLL_SECONDS
 from rt95_protocol import RT95LiveState
 
 
 class MemoryGuiTests(unittest.TestCase):
+    def test_connection_event_starts_scan_and_schedules_status_poll(self):
+        radio = SimpleNamespace(port="COM6")
+        events = queue.Queue()
+        gui = SimpleNamespace(
+            ui_events=events, channel_names={}, live_state=None,
+            memory_scan_text=Mock(), connection_text=Mock(),
+            connect_button=Mock(), disconnect_button=Mock(), port_combo=Mock(),
+            _set_keypad_state=Mock(), activity_text=Mock(), after=Mock(return_value="timer"),
+            status_request_pending=False, _command_worker=Mock(),
+            _periodic_status_poll=Mock(), _process_ui_events=Mock(),
+        )
+        gui._enqueue_status_request = lambda: RT95GUI._enqueue_status_request(gui)
+        gui._schedule_status_poll = lambda: RT95GUI._schedule_status_poll(gui)
+        gui._handle_connected = lambda value: RT95GUI._handle_connected(gui, value)
+        events.put(("connected", radio))
+        with patch("rt95_gui.threading.Thread") as thread:
+            RT95GUI._process_ui_events(gui)
+        thread.return_value.start.assert_called_once_with()
+        self.assertEqual(gui.command_queue.get_nowait(), ("status", None))
+        self.assertEqual(gui.command_queue.get_nowait(), ("scan_bitmap", (0, b"")))
+        gui.after.assert_any_call(int(STATUS_POLL_SECONDS * 1000), gui._periodic_status_poll)
+        self.assertEqual(gui.status_poll_after_id, "timer")
+
     def test_channel_labels_use_names_when_available(self):
         gui = SimpleNamespace(
             channel_names={32: "LOCAL", 3: ""},
@@ -129,6 +152,24 @@ class MemoryGuiTests(unittest.TestCase):
         self.assertEqual(gui.channel_names, {32: "LOCAL"})
         gui.channel_a_text.set.assert_called_once_with("032 - LOCAL")
         gui.memory_scan_text.set.assert_called_once_with("Memory names: loaded 1 channel(s)")
+
+    def test_live_state_error_from_old_connection_is_ignored(self):
+        radio = object()
+        events = queue.Queue()
+        gui = SimpleNamespace(
+            radio=radio, connected=True, ui_events=events,
+            live_state=RT95LiveState(32, None), channel_a_text=Mock(),
+            channel_b_text=Mock(), activity_text=Mock(), after=Mock(),
+            _process_ui_events=Mock(),
+        )
+        events.put(("live_state_error", "old error", object()))
+        RT95GUI._process_ui_events(gui)
+        self.assertEqual(gui.live_state, RT95LiveState(32, None))
+        gui.channel_a_text.set.assert_not_called()
+        events.put(("live_state_error", "current error", radio))
+        RT95GUI._process_ui_events(gui)
+        self.assertIsNone(gui.live_state)
+        gui.channel_a_text.set.assert_called_once_with("Unavailable")
 
 
 if __name__ == "__main__":

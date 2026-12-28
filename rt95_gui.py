@@ -399,7 +399,7 @@ class RT95GUI(tk.Tk):
         self._enqueue_status_request()
 
     def _schedule_status_poll(self):
-        if self.connected and self.radio is event[2]:
+        if self.connected:
             self.status_poll_after_id = self.after(
                 int(STATUS_POLL_SECONDS * 1000), self._periodic_status_poll
             )
@@ -503,7 +503,7 @@ class RT95GUI(tk.Tk):
                         self._display_live_state(event[1])
 
                 elif kind == "live_state_error":
-                    if self.connected:
+                    if self.connected and self.radio is event[2]:
                         self.live_state = None
                         self.channel_a_text.set("Unavailable")
                         self.channel_b_text.set("Unavailable")
