@@ -9,12 +9,114 @@ from rt95_protocol import (
     LIVE_REPLY_HEADER,
     RT95LiveState,
     RT95Protocol,
+    decode_channel_name,
+    programmed_channels,
 )
 
 
 def live_reply(data):
     body = LIVE_REPLY_HEADER[1:] + bytes(data)
     return b"W" + body + bytes((sum(body) & 0xFF, 0x06))
+
+
+def block_reply(address, data):
+    body = address.to_bytes(2, "big") + bytes((16,)) + bytes(data)
+    return b"W" + body + bytes((sum(body) & 0xFF, 0x06))
+
+
+class MemoryBankTests(unittest.TestCase):
+    def test_programmed_channel_bitmap_includes_boundary_channels(self):
+        bitmap = bytearray(32)
+        for channel in (1, 8, 9, 129, 200):
+            index = channel - 1
+            bitmap[index // 8] |= 1 << (index % 8)
+        self.assertEqual(programmed_channels(bitmap), [1, 8, 9, 129, 200])
+        with self.assertRaises(ValueError):
+            programmed_channels(bitmap[:24])
+
+    def test_decodes_five_and_six_character_names_and_blanks(self):
+        block = bytearray(16)
+        for raw, expected in (
+            (b"\x00ABC  ", "ABC"),
+            (b"ABC123", "ABC123"),
+            (b"\x00     ", ""),
+        ):
+            block[8:14] = raw
+            self.assertEqual(decode_channel_name(block), expected)
+        block[8] = 0xFF
+        with self.assertRaises(ValueError):
+            decode_channel_name(block)
+
+    def test_name_uses_second_block_of_channel_record(self):
+        protocol = RT95Protocol()
+        block = bytearray(16)
+        block[8:14] = b"\x00LOCAL"
+        protocol.read_block = Mock(return_value=block)
+        self.assertEqual(protocol.read_channel_name(32), "LOCAL")
+        protocol.read_block.assert_called_once_with(0x03F0)
+        with self.assertRaises(ValueError):
+            protocol.read_channel_name(201)
+
+    def test_fragmented_block_read_validates_address_and_checksum(self):
+        protocol = RT95Protocol()
+        protocol._serial = SimpleNamespace(is_open=True)
+        data = bytes(range(16))
+        good = block_reply(0x1940, data)
+        bad = good[:-2] + bytes((good[-2] ^ 1, good[-1]))
+        unrelated = block_reply(0x1950, bytes(16))
+
+        def send(frame, label):
+            stream = frame + unrelated + bad + frame + good
+            for byte in stream:
+                protocol._rx_buffer.append(byte)
+                protocol._parse_buffer(0)
+
+        protocol._send_frame = send
+        self.assertEqual(protocol.read_block(0x1940, timeout=0.1, retries=0), data)
+        self.assertEqual(protocol.get_stats().malformed_frames, 1)
+
+    def test_block_timeout_does_not_reuse_prior_result(self):
+        protocol = RT95Protocol()
+        protocol._serial = SimpleNamespace(is_open=True)
+        protocol._last_block_data = bytes(16)
+        protocol._send_frame = Mock()
+        with self.assertRaises(TimeoutError):
+            protocol.read_block(0x1950, timeout=0.01, retries=0)
+
+    def test_block_read_through_receive_thread(self):
+        data = bytes(range(16))
+
+        class FakeSerial:
+            is_open = True
+
+            def __init__(self):
+                self.received = queue.Queue()
+
+            def write(self, frame):
+                address = int.from_bytes(frame[1:3], "big")
+                for byte in frame + block_reply(address, data):
+                    self.received.put(bytes((byte,)))
+                return len(frame)
+
+            def flush(self):
+                pass
+
+            def read(self, size):
+                try:
+                    return self.received.get(timeout=0.01)
+                except queue.Empty:
+                    return b""
+
+        protocol = RT95Protocol(min_tx_interval=0)
+        protocol._serial = FakeSerial()
+        thread = threading.Thread(target=protocol._receive_loop)
+        thread.start()
+        try:
+            self.assertEqual(protocol.read_block(0x1950, timeout=1, retries=0), data)
+        finally:
+            protocol._stop_event.set()
+            thread.join(timeout=1)
+        self.assertFalse(thread.is_alive())
 
 
 class LiveStateTests(unittest.TestCase):

@@ -10,7 +10,10 @@ from typing import Optional
 
 import serial.tools.list_ports
 
-from rt95_protocol import RT95LiveState, RT95Protocol, RT95Key, RT95Status
+from rt95_protocol import (
+    MEMORY_BITMAP_ADDRESS, READ_BLOCK_SIZE, RT95Key, RT95LiveState,
+    RT95Protocol, RT95Status, programmed_channels,
+)
 
 
 APP_TITLE = "RT-95 Control"
@@ -22,8 +25,8 @@ class RT95GUI(tk.Tk):
         super().__init__()
 
         self.title(APP_TITLE)
-        self.geometry("650x630")
-        self.minsize(570, 580)
+        self.geometry("650x650")
+        self.minsize(570, 600)
 
         self.radio: Optional[RT95Protocol] = None
         self.connected = False
@@ -36,12 +39,15 @@ class RT95GUI(tk.Tk):
         self.status_poll_after_id = None
         self.event_poll_after_id = None
         self.status_request_pending = False
+        self.channel_names: dict[int, str] = {}
+        self.live_state: Optional[RT95LiveState] = None
 
         self.connection_text = tk.StringVar(value="Disconnected")
         self.port_text = tk.StringVar()
         self.vfo_text = tk.StringVar(value="—")
         self.channel_a_text = tk.StringVar(value="—")
         self.channel_b_text = tk.StringVar(value="—")
+        self.memory_scan_text = tk.StringVar(value="Memory names: not loaded")
         self.cos_a_text = tk.StringVar(value="—")
         self.cos_b_text = tk.StringVar(value="—")
         self.last_command_text = tk.StringVar(value="No commands sent")
@@ -129,6 +135,10 @@ class RT95GUI(tk.Tk):
         self._status_cell(status_grid, "A channel", self.channel_a_text, 1, 0)
         self._status_cell(status_grid, "B channel", self.channel_b_text, 1, 1)
 
+        ttk.Label(
+            status_frame, textvariable=self.memory_scan_text,
+            style="Muted.TLabel", wraplength=590,
+        ).pack(anchor=tk.W, pady=(4, 0))
         ttk.Button(
             status_frame, text="Request status now", command=self.request_status
         ).pack(anchor=tk.E, pady=(8, 0))
@@ -263,7 +273,12 @@ class RT95GUI(tk.Tk):
     def _handle_connected(self, radio: RT95Protocol):
         self.radio = radio
         self.connected = True
+        self.command_queue = queue.Queue()
+        self.worker_running = threading.Event()
         self.worker_running.set()
+        self.channel_names.clear()
+        self.live_state = None
+        self.memory_scan_text.set("Memory names: loading...")
 
         self.connection_text.set(f"Connected — {radio.port} @ 9600 8N1")
         self.connect_button.configure(state=tk.DISABLED)
@@ -273,46 +288,52 @@ class RT95GUI(tk.Tk):
         self.activity_text.set("Connected. Requesting initial radio status...")
 
         self.worker_thread = threading.Thread(
-            target=self._command_worker, name="RT95-GUI-TX", daemon=True
+            target=self._command_worker,
+            args=(radio, self.command_queue, self.worker_running),
+            name="RT95-GUI-TX", daemon=True,
         )
         self.worker_thread.start()
 
         self._enqueue_status_request()
+        self.command_queue.put(("scan_bitmap", (0, b"")))
         self._schedule_status_poll()
 
-    def _command_worker(self):
-        while self.worker_running.is_set():
+    def _command_worker(self, radio=None, command_queue=None, running=None):
+        radio = radio if radio is not None else self.radio
+        command_queue = command_queue if command_queue is not None else self.command_queue
+        running = running if running is not None else self.worker_running
+        while running.is_set():
             try:
-                task = self.command_queue.get(timeout=0.2)
+                task = command_queue.get(timeout=0.2)
             except queue.Empty:
                 continue
 
             if task is None:
-                self.command_queue.task_done()
+                command_queue.task_done()
                 break
 
             kind, value = task
             try:
-                if self.radio is None or not self.radio.connected:
+                if radio is None or not radio.connected:
                     raise ConnectionError("Radio is disconnected")
 
                 if kind == "key":
-                    self.radio.send_key(value)
+                    radio.send_key(value)
                     label = self._key_label(value)
                     self.ui_events.put(("command_sent", f"Key {label} transmitted"))
                 elif kind == "status":
                     try:
-                        status = self.radio.request_status(timeout=2.0)
+                        status = radio.request_status(timeout=2.0)
                         self.ui_events.put(("status_request_complete", status))
                     except Exception as exc:
                         self.ui_events.put(("command_error", str(exc)))
                     try:
-                        live_state = self.radio.request_live_state(timeout=0.8)
-                        self.ui_events.put(("live_state", live_state))
+                        live_state = radio.request_live_state(timeout=0.8)
+                        self.ui_events.put(("live_state", live_state, radio))
                     except Exception as exc:
-                        self.ui_events.put(("live_state_error", str(exc)))
+                        self.ui_events.put(("live_state_error", str(exc), radio))
                 elif kind == "toggle_vfo":
-                    self.radio.toggle_vfo()
+                    radio.toggle_vfo()
                     self.ui_events.put((
                         "command_sent",
                         "A/B toggle transmitted; waiting for status confirmation"
@@ -320,14 +341,37 @@ class RT95GUI(tk.Tk):
                     # Give the radio time to process the toggle before querying it.
                     time.sleep(0.35)
                     # Query after the toggle; status is authoritative.
-                    status = self.radio.request_status(timeout=2.0)
+                    status = radio.request_status(timeout=2.0)
                     self.ui_events.put(("status_request_complete", status))
+                elif kind == "scan_bitmap":
+                    index, bitmap = value
+                    bitmap += radio.read_block(MEMORY_BITMAP_ADDRESS + index * READ_BLOCK_SIZE)
+                    if running.is_set():
+                        if index == 0:
+                            command_queue.put(("scan_bitmap", (1, bitmap)))
+                        else:
+                            channels = programmed_channels(bitmap)
+                            self.ui_events.put(("scan_progress", radio, 0, len(channels)))
+                            if channels:
+                                command_queue.put(("scan_name", (channels, 0)))
+                elif kind == "scan_name":
+                    channels, index = value
+                    channel = channels[index]
+                    name = radio.read_channel_name(channel)
+                    if running.is_set():
+                        self.ui_events.put(("channel_name", radio, channel, name))
+                        self.ui_events.put(("scan_progress", radio, index + 1, len(channels)))
+                        if index + 1 < len(channels):
+                            command_queue.put(("scan_name", (channels, index + 1)))
             except Exception as exc:
-                self.ui_events.put(("command_error", str(exc)))
+                if kind in ("scan_bitmap", "scan_name"):
+                    self.ui_events.put(("scan_error", radio, str(exc)))
+                else:
+                    self.ui_events.put(("command_error", str(exc)))
             finally:
                 if kind == "status":
                     self.ui_events.put(("status_pending", False))
-                self.command_queue.task_done()
+                command_queue.task_done()
 
     @staticmethod
     def _key_label(key):
@@ -355,7 +399,7 @@ class RT95GUI(tk.Tk):
         self._enqueue_status_request()
 
     def _schedule_status_poll(self):
-        if self.connected:
+        if self.connected and self.radio is event[2]:
             self.status_poll_after_id = self.after(
                 int(STATUS_POLL_SECONDS * 1000), self._periodic_status_poll
             )
@@ -421,6 +465,9 @@ class RT95GUI(tk.Tk):
         self.vfo_text.set("—")
         self.channel_a_text.set("—")
         self.channel_b_text.set("—")
+        self.channel_names.clear()
+        self.live_state = None
+        self.memory_scan_text.set("Memory names: not loaded")
         self.cos_a_text.set("—")
         self.cos_b_text.set("—")
         self.last_result_text.set("No status received")
@@ -452,14 +499,30 @@ class RT95GUI(tk.Tk):
                     self._display_status(event[1])
 
                 elif kind == "live_state":
-                    if self.connected:
+                    if self.connected and self.radio is event[2]:
                         self._display_live_state(event[1])
 
                 elif kind == "live_state_error":
                     if self.connected:
+                        self.live_state = None
                         self.channel_a_text.set("Unavailable")
                         self.channel_b_text.set("Unavailable")
                         self.activity_text.set(f"Channel read failed: {event[1]}")
+
+                elif kind == "channel_name" and self.radio is event[1]:
+                    self.channel_names[event[2]] = event[3]
+                    if self.live_state is not None:
+                        self._display_live_state(self.live_state)
+
+                elif kind == "scan_progress" and self.radio is event[1]:
+                    done, total = event[2:]
+                    if done == total:
+                        self.memory_scan_text.set(f"Memory names: loaded {total} channel(s)")
+                    else:
+                        self.memory_scan_text.set(f"Memory names: loading {done}/{total}")
+
+                elif kind == "scan_error" and self.radio is event[1]:
+                    self.memory_scan_text.set(f"Memory names: load failed ({event[2]})")
 
                 elif kind == "status_pending":
                     self.status_request_pending = event[1]
@@ -493,8 +556,16 @@ class RT95GUI(tk.Tk):
         self.activity_text.set("Radio status updated from a valid status frame.")
 
     def _display_live_state(self, state: RT95LiveState):
-        self.channel_a_text.set("VFO" if state.channel_a is None else f"{state.channel_a:03d}")
-        self.channel_b_text.set("VFO" if state.channel_b is None else f"{state.channel_b:03d}")
+        self.live_state = state
+
+        def display(channel):
+            if channel is None:
+                return "VFO"
+            name = self.channel_names.get(channel)
+            return f"{channel:03d} - {name}" if name else f"{channel:03d}"
+
+        self.channel_a_text.set(display(state.channel_a))
+        self.channel_b_text.set(display(state.channel_b))
 
     def _on_close(self):
         if self.status_poll_after_id is not None:

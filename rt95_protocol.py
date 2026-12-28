@@ -38,6 +38,30 @@ MIC_KEY_PREFIX = bytes.fromhex("41 4C 7E 4B")
 LIVE_READ_REQUEST = bytes.fromhex("52 32 60 10")
 LIVE_REPLY_HEADER = bytes.fromhex("57 32 60 10")
 LIVE_REPLY_LENGTH = 22
+MEMORY_COUNT = 200
+MEMORY_BITMAP_ADDRESS = 0x1940
+MEMORY_RECORD_SIZE = 32
+READ_BLOCK_SIZE = 16
+
+
+def programmed_channels(bitmap: bytes) -> list[int]:
+    """Decode the occupied-channel bitmap into one-based channel numbers."""
+    if len(bitmap) < (MEMORY_COUNT + 7) // 8:
+        raise ValueError("Incomplete RT-95 memory bitmap")
+    return [
+        index + 1 for index in range(MEMORY_COUNT)
+        if bitmap[index // 8] & (1 << (index % 8))
+    ]
+
+
+def decode_channel_name(block: bytes) -> str:
+    """Decode the name in the second 16-byte channel-record block."""
+    if len(block) != READ_BLOCK_SIZE:
+        raise ValueError("Incomplete RT-95 channel record")
+    name = block[8:14].replace(b"\x00", b"").rstrip(b" ")
+    if any(byte < 0x20 or byte > 0x7E for byte in name):
+        raise ValueError("Invalid characters in RT-95 channel name")
+    return name.decode("ascii")
 
 
 class RT95Key(IntEnum):
@@ -181,10 +205,14 @@ class RT95Protocol:
         self._state_lock = threading.RLock()
         self._status_condition = threading.Condition(self._state_lock)
         self._live_condition = threading.Condition(self._state_lock)
+        self._block_condition = threading.Condition(self._state_lock)
         self._last_status: Optional[RT95Status] = None
         self._status_generation = 0
         self._last_live_state: Optional[RT95LiveState] = None
         self._live_generation = 0
+        self._pending_block_request: Optional[bytes] = None
+        self._last_block_data: Optional[bytes] = None
+        self._block_generation = 0
         self._last_tx_time = 0.0
         self._rx_buffer = bytearray()
         self._unknown = bytearray()
@@ -360,6 +388,46 @@ class RT95Protocol:
 
         raise TimeoutError(f"No valid RT-95 live-state reply after {retries + 1} attempt(s).")
 
+    def read_block(self, address: int, timeout: float = 0.8, retries: int = 1) -> bytes:
+        """Read one 16-byte block without writing to the radio."""
+        if not 0 <= address <= 0xFFFF:
+            raise ValueError("Block address must fit in two bytes")
+        if timeout <= 0 or retries < 0:
+            raise ValueError("Timeout must be positive and retries non-negative")
+        if not self.connected:
+            raise RuntimeError("RT-95 is not connected.")
+
+        request = bytes((0x52, address >> 8, address & 0xFF, READ_BLOCK_SIZE))
+        with self._request_lock:
+            try:
+                with self._block_condition:
+                    self._pending_block_request = request
+                for attempt in range(retries + 1):
+                    with self._block_condition:
+                        generation_before = self._block_generation
+                    self._send_frame(request, label=f"READ 0x{address:04X}")
+                    deadline = time.monotonic() + timeout
+                    with self._block_condition:
+                        while self._block_generation == generation_before:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            self._block_condition.wait(remaining)
+                        if self._block_generation != generation_before and self._last_block_data is not None:
+                            return self._last_block_data
+                    if attempt < retries:
+                        self._log("WARNING", f"Read 0x{address:04X} timed out; retrying")
+            finally:
+                with self._block_condition:
+                    self._pending_block_request = None
+        raise TimeoutError(f"No valid RT-95 reply for block 0x{address:04X}.")
+
+    def read_channel_name(self, channel: int) -> str:
+        if not 1 <= channel <= MEMORY_COUNT:
+            raise ValueError("Memory channel must be between 1 and 200")
+        address = (channel - 1) * MEMORY_RECORD_SIZE + READ_BLOCK_SIZE
+        return decode_channel_name(self.read_block(address))
+
     def get_last_status(self) -> Optional[RT95Status]:
         with self._state_lock:
             return self._last_status
@@ -417,6 +485,31 @@ class RT95Protocol:
     def _parse_buffer(self, now: float) -> None:
         """Parse known fixed-length frames; preserve and aggregate everything else."""
         while self._rx_buffer:
+            with self._state_lock:
+                pending_request = self._pending_block_request
+            pending_reply = b"\x57" + pending_request[1:] if pending_request else None
+            if pending_request and self._rx_buffer.startswith(pending_request):
+                del self._rx_buffer[:len(pending_request)]
+                continue
+            if pending_reply and self._rx_buffer.startswith(pending_reply):
+                if len(self._rx_buffer) < LIVE_REPLY_LENGTH:
+                    break
+                candidate = bytes(self._rx_buffer[:LIVE_REPLY_LENGTH])
+                if candidate[-1] != 0x06 or sum(candidate[1:-2]) & 0xFF != candidate[-2]:
+                    self._record_malformed(candidate)
+                    self._unknown_recorded_malformed = True
+                    self._unknown.append(self._rx_buffer.pop(0))
+                    self._unknown_last_time = now
+                else:
+                    del self._rx_buffer[:LIVE_REPLY_LENGTH]
+                    self._flush_unknown()
+                    with self._block_condition:
+                        if self._pending_block_request == pending_request:
+                            self._last_block_data = candidate[4:20]
+                            self._block_generation += 1
+                            self._block_condition.notify_all()
+                continue
+
             # The half-duplex bus echoes the four-byte read request.
             if self._rx_buffer.startswith(LIVE_READ_REQUEST):
                 del self._rx_buffer[:len(LIVE_READ_REQUEST)]
@@ -500,6 +593,7 @@ class RT95Protocol:
                 for signature in (
                     FRAME_PREFIX, STATUS_PREFIX, MIC_KEY_PREFIX,
                     LIVE_READ_REQUEST, LIVE_REPLY_HEADER,
+                    *([pending_request, pending_reply] if pending_request else []),
                 )
             ):
                 break
