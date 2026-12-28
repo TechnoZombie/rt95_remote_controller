@@ -10,7 +10,7 @@ from typing import Optional
 
 import serial.tools.list_ports
 
-from rt95_protocol import RT95Protocol, RT95Key, RT95Status
+from rt95_protocol import RT95LiveState, RT95Protocol, RT95Key, RT95Status
 
 
 APP_TITLE = "RT-95 Control"
@@ -22,8 +22,8 @@ class RT95GUI(tk.Tk):
         super().__init__()
 
         self.title(APP_TITLE)
-        self.geometry("650x590")
-        self.minsize(570, 540)
+        self.geometry("650x630")
+        self.minsize(570, 580)
 
         self.radio: Optional[RT95Protocol] = None
         self.connected = False
@@ -40,6 +40,8 @@ class RT95GUI(tk.Tk):
         self.connection_text = tk.StringVar(value="Disconnected")
         self.port_text = tk.StringVar()
         self.vfo_text = tk.StringVar(value="—")
+        self.channel_a_text = tk.StringVar(value="—")
+        self.channel_b_text = tk.StringVar(value="—")
         self.cos_a_text = tk.StringVar(value="—")
         self.cos_b_text = tk.StringVar(value="—")
         self.last_command_text = tk.StringVar(value="No commands sent")
@@ -124,6 +126,8 @@ class RT95GUI(tk.Tk):
         self._status_cell(status_grid, "Selected VFO", self.vfo_text, 0, 0)
         self._status_cell(status_grid, "COS A", self.cos_a_text, 0, 1)
         self._status_cell(status_grid, "COS B", self.cos_b_text, 0, 2)
+        self._status_cell(status_grid, "A channel", self.channel_a_text, 1, 0)
+        self._status_cell(status_grid, "B channel", self.channel_b_text, 1, 1)
 
         ttk.Button(
             status_frame, text="Request status now", command=self.request_status
@@ -297,8 +301,16 @@ class RT95GUI(tk.Tk):
                     label = self._key_label(value)
                     self.ui_events.put(("command_sent", f"Key {label} transmitted"))
                 elif kind == "status":
-                    status = self.radio.request_status(timeout=2.0)
-                    self.ui_events.put(("status_request_complete", status))
+                    try:
+                        status = self.radio.request_status(timeout=2.0)
+                        self.ui_events.put(("status_request_complete", status))
+                    except Exception as exc:
+                        self.ui_events.put(("command_error", str(exc)))
+                    try:
+                        live_state = self.radio.request_live_state(timeout=0.8)
+                        self.ui_events.put(("live_state", live_state))
+                    except Exception as exc:
+                        self.ui_events.put(("live_state_error", str(exc)))
                 elif kind == "toggle_vfo":
                     self.radio.toggle_vfo()
                     self.ui_events.put((
@@ -407,6 +419,8 @@ class RT95GUI(tk.Tk):
         self.disconnect_button.configure(state=tk.DISABLED)
         self.port_combo.configure(state="readonly")
         self.vfo_text.set("—")
+        self.channel_a_text.set("—")
+        self.channel_b_text.set("—")
         self.cos_a_text.set("—")
         self.cos_b_text.set("—")
         self.last_result_text.set("No status received")
@@ -436,6 +450,16 @@ class RT95GUI(tk.Tk):
                 elif kind == "status_request_complete":
                     # The on_status callback normally already updated the UI.
                     self._display_status(event[1])
+
+                elif kind == "live_state":
+                    if self.connected:
+                        self._display_live_state(event[1])
+
+                elif kind == "live_state_error":
+                    if self.connected:
+                        self.channel_a_text.set("Unavailable")
+                        self.channel_b_text.set("Unavailable")
+                        self.activity_text.set(f"Channel read failed: {event[1]}")
 
                 elif kind == "status_pending":
                     self.status_request_pending = event[1]
@@ -467,6 +491,10 @@ class RT95GUI(tk.Tk):
             f"Confirmed status received — VFO {status.selected_vfo}"
         )
         self.activity_text.set("Radio status updated from a valid status frame.")
+
+    def _display_live_state(self, state: RT95LiveState):
+        self.channel_a_text.set("VFO" if state.channel_a is None else f"{state.channel_a:03d}")
+        self.channel_b_text.set("VFO" if state.channel_b is None else f"{state.channel_b:03d}")
 
     def _on_close(self):
         if self.status_poll_after_id is not None:

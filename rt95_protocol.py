@@ -4,9 +4,9 @@ Retevis RT-95 serial protocol transport.
 PC <-> FJ9129A/PL2303GS <-> RT-95
 9600 baud, 8 data bits, no parity, 1 stop bit.
 
-This module deliberately retries STATUS requests only. Key commands are never
-retried automatically because commands such as A/B are toggles and repeating
-them could undo the requested action.
+This module retries read-only requests only. Key commands are never retried
+automatically because commands such as A/B are toggles and repeating them
+could undo the requested action.
 """
 
 from __future__ import annotations
@@ -35,6 +35,9 @@ STATUS_REQUEST = bytes.fromhex("41 00 01 00 52 00 00 06")
 FRAME_PREFIX = bytes.fromhex("41 00 01 00")
 STATUS_PREFIX = bytes.fromhex("53 54")
 MIC_KEY_PREFIX = bytes.fromhex("41 4C 7E 4B")
+LIVE_READ_REQUEST = bytes.fromhex("52 32 60 10")
+LIVE_REPLY_HEADER = bytes.fromhex("57 32 60 10")
+LIVE_REPLY_LENGTH = 22
 
 
 class RT95Key(IntEnum):
@@ -89,6 +92,35 @@ class RT95Status:
             byte6=frame[6],
             byte12=frame[12],
         )
+
+
+@dataclass(frozen=True)
+class RT95LiveState:
+    """Operating mode and memory channel read from the radio."""
+
+    channel_a: Optional[int]
+    channel_b: Optional[int]
+
+    @classmethod
+    def from_frame(cls, frame: bytes) -> "RT95LiveState":
+        if (
+            len(frame) != LIVE_REPLY_LENGTH
+            or frame[:4] != LIVE_REPLY_HEADER
+            or frame[-1] != 0x06
+            or sum(frame[1:-2]) & 0xFF != frame[-2]
+        ):
+            raise ValueError(f"Invalid RT-95 live-state frame: {frame.hex(' ')}")
+
+        data = frame[4:20]
+
+        def channel(index: int, mode_index: int) -> Optional[int]:
+            if data[mode_index] & 1:
+                return None
+            if data[index] >= 200:
+                raise ValueError(f"Invalid RT-95 memory channel: {data[index]}")
+            return data[index] + 1
+
+        return cls(channel_a=channel(0, 1), channel_b=channel(7, 8))
 
 
 @dataclass(frozen=True)
@@ -148,11 +180,15 @@ class RT95Protocol:
         self._request_lock = threading.Lock()
         self._state_lock = threading.RLock()
         self._status_condition = threading.Condition(self._state_lock)
+        self._live_condition = threading.Condition(self._state_lock)
         self._last_status: Optional[RT95Status] = None
         self._status_generation = 0
+        self._last_live_state: Optional[RT95LiveState] = None
+        self._live_generation = 0
         self._last_tx_time = 0.0
         self._rx_buffer = bytearray()
         self._unknown = bytearray()
+        self._unknown_recorded_malformed = False
         self._unknown_last_time = 0.0
         self._raw_file = None
         self._stats = {
@@ -235,7 +271,8 @@ class RT95Protocol:
         if not 0 <= code <= 0xFF:
             raise ValueError("Key code must fit in one byte.")
         frame = FRAME_PREFIX + bytes((code, 0x00, 0x00, 0x06))
-        self._send_frame(frame, label=f"KEY 0x{code:02X}")
+        with self._request_lock:
+            self._send_frame(frame, label=f"KEY 0x{code:02X}")
 
     def toggle_vfo(self) -> None:
         self.send_key(RT95Key.AB)
@@ -295,6 +332,34 @@ class RT95Protocol:
 
         raise TimeoutError("RT-95 status request timed out.")
 
+    def request_live_state(self, timeout: float = 0.8, retries: int = 1) -> RT95LiveState:
+        """Read a fresh live-state block without changing radio settings."""
+        if timeout <= 0:
+            raise ValueError("timeout must be greater than zero")
+        if retries < 0:
+            raise ValueError("retries cannot be negative")
+        if not self.connected:
+            raise RuntimeError("RT-95 is not connected.")
+
+        with self._request_lock:
+            for attempt in range(retries + 1):
+                with self._live_condition:
+                    generation_before = self._live_generation
+                self._send_frame(LIVE_READ_REQUEST, label="LIVE STATE READ")
+                deadline = time.monotonic() + timeout
+                with self._live_condition:
+                    while self._live_generation == generation_before:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        self._live_condition.wait(remaining)
+                    if self._live_generation != generation_before and self._last_live_state:
+                        return self._last_live_state
+                if attempt < retries:
+                    self._log("WARNING", "Live-state read timed out; retrying")
+
+        raise TimeoutError(f"No valid RT-95 live-state reply after {retries + 1} attempt(s).")
+
     def get_last_status(self) -> Optional[RT95Status]:
         with self._state_lock:
             return self._last_status
@@ -352,6 +417,33 @@ class RT95Protocol:
     def _parse_buffer(self, now: float) -> None:
         """Parse known fixed-length frames; preserve and aggregate everything else."""
         while self._rx_buffer:
+            # The half-duplex bus echoes the four-byte read request.
+            if self._rx_buffer.startswith(LIVE_READ_REQUEST):
+                del self._rx_buffer[:len(LIVE_READ_REQUEST)]
+                continue
+
+            # A codeplug read reply is binary: its data may contain frame headers.
+            if self._rx_buffer.startswith(LIVE_REPLY_HEADER):
+                if len(self._rx_buffer) < LIVE_REPLY_LENGTH:
+                    break
+                candidate = bytes(self._rx_buffer[:LIVE_REPLY_LENGTH])
+                try:
+                    live_state = RT95LiveState.from_frame(candidate)
+                except ValueError:
+                    self._record_malformed(candidate)
+                    self._unknown_recorded_malformed = True
+                    self._unknown.append(self._rx_buffer.pop(0))
+                    self._unknown_last_time = now
+                else:
+                    del self._rx_buffer[:LIVE_REPLY_LENGTH]
+                    self._flush_unknown()
+                    with self._live_condition:
+                        self._last_live_state = live_state
+                        self._live_generation += 1
+                        self._live_condition.notify_all()
+                    self._emit("live_state", live_state)
+                continue
+
             # Host echo: 41 00 01 00 KEY 00 00 06 (8 bytes)
             if self._rx_buffer.startswith(FRAME_PREFIX):
                 if len(self._rx_buffer) < 8:
@@ -405,7 +497,10 @@ class RT95Protocol:
             if any(
                 len(self._rx_buffer) < len(signature)
                 and signature.startswith(self._rx_buffer)
-                for signature in (FRAME_PREFIX, STATUS_PREFIX, MIC_KEY_PREFIX)
+                for signature in (
+                    FRAME_PREFIX, STATUS_PREFIX, MIC_KEY_PREFIX,
+                    LIVE_READ_REQUEST, LIVE_REPLY_HEADER,
+                )
             ):
                 break
 
@@ -424,9 +519,10 @@ class RT95Protocol:
         self._unknown.clear()
         # A long unknown sequence ending in ACK during a status transaction is
         # counted as malformed/corrupted frame data, not a valid status frame.
-        if len(data) >= 10 and data.endswith(b"\x06"):
+        if not self._unknown_recorded_malformed and len(data) >= 10 and data.endswith(b"\x06"):
             with self._state_lock:
                 self._stats["malformed_frames"] += 1
+        self._unknown_recorded_malformed = False
         self._log("WARNING", f"RX UNKNOWN ({len(data)}): {data.hex(' ').upper()}")
         if self.on_unknown:
             self._safe_callback(self.on_unknown, data)
