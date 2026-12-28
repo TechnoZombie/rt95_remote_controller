@@ -1,4 +1,4 @@
-# RT-95 Remote Controller
+# RETEVIS RT-95 Remote Controller
 
 A Python desktop application for remotely operating and monitoring a Retevis
 RT-95 through its microphone-port programming cable. It provides a virtual
