@@ -5,6 +5,7 @@ import queue
 import threading
 import time
 import tkinter as tk
+from bisect import bisect_left, bisect_right
 from tkinter import ttk, messagebox
 from typing import Optional
 
@@ -18,6 +19,15 @@ from rt95_protocol import (
 
 APP_TITLE = "RT-95 Control"
 STATUS_POLL_SECONDS = 2.0
+
+
+def next_memory_channel(channels: tuple[int, ...], current: int, direction: int) -> int:
+    """Choose the next programmed channel, wrapping at either end."""
+    if not channels or direction not in (-1, 1):
+        raise ValueError("A direction and at least one programmed channel are required")
+    if direction == 1:
+        return channels[bisect_right(channels, current) % len(channels)]
+    return channels[(bisect_left(channels, current) - 1) % len(channels)]
 
 
 class RT95GUI(tk.Tk):
@@ -40,6 +50,8 @@ class RT95GUI(tk.Tk):
         self.event_poll_after_id = None
         self.status_request_pending = False
         self.channel_names: dict[int, str] = {}
+        self.memory_channels: tuple[int, ...] = ()
+        self.memory_step_pending = False
         self.live_state: Optional[RT95LiveState] = None
 
         self.connection_text = tk.StringVar(value="Disconnected")
@@ -139,9 +151,21 @@ class RT95GUI(tk.Tk):
             status_frame, textvariable=self.memory_scan_text,
             style="Muted.TLabel", wraplength=590,
         ).pack(anchor=tk.W, pady=(4, 0))
+        status_actions = ttk.Frame(status_frame)
+        status_actions.pack(fill=tk.X, pady=(8, 0))
+        self.memory_down_button = ttk.Button(
+            status_actions, text="Channel Down",
+            command=lambda: self.step_memory(-1), state=tk.DISABLED,
+        )
+        self.memory_down_button.pack(side=tk.LEFT, padx=(0, 5))
+        self.memory_up_button = ttk.Button(
+            status_actions, text="Channel Up",
+            command=lambda: self.step_memory(1), state=tk.DISABLED,
+        )
+        self.memory_up_button.pack(side=tk.LEFT)
         ttk.Button(
-            status_frame, text="Request status now", command=self.request_status
-        ).pack(anchor=tk.E, pady=(8, 0))
+            status_actions, text="Request status now", command=self.request_status
+        ).pack(side=tk.RIGHT)
 
         keypad_frame = ttk.LabelFrame(
             root, text="Radio keypad", padding=10, style="Section.TLabelframe"
@@ -277,6 +301,9 @@ class RT95GUI(tk.Tk):
         self.worker_running = threading.Event()
         self.worker_running.set()
         self.channel_names.clear()
+        self.memory_channels = ()
+        self.memory_step_pending = False
+        self._update_memory_buttons()
         self.live_state = None
         self.memory_scan_text.set("Memory names: loading...")
 
@@ -351,6 +378,7 @@ class RT95GUI(tk.Tk):
                             command_queue.put(("scan_bitmap", (1, bitmap)))
                         else:
                             channels = programmed_channels(bitmap)
+                            self.ui_events.put(("programmed_channels", radio, tuple(channels)))
                             self.ui_events.put(("scan_progress", radio, 0, len(channels)))
                             if channels:
                                 command_queue.put(("scan_name", (channels, 0)))
@@ -363,9 +391,39 @@ class RT95GUI(tk.Tk):
                         self.ui_events.put(("scan_progress", radio, index + 1, len(channels)))
                         if index + 1 < len(channels):
                             command_queue.put(("scan_name", (channels, index + 1)))
+                elif kind == "memory_step":
+                    channels, direction = value
+                    status = radio.request_status(timeout=2.0)
+                    if status.selected_vfo not in ("A", "B"):
+                        raise RuntimeError("Radio did not report a valid selected VFO")
+                    live = radio.request_live_state(timeout=0.8)
+                    current = live.channel_a if status.selected_vfo == "A" else live.channel_b
+                    if current is None:
+                        raise RuntimeError(f"VFO {status.selected_vfo} is not in memory mode")
+                    target = next_memory_channel(channels, current, direction)
+                    for digit in f"{target:03d}":
+                        if not running.is_set():
+                            raise ConnectionError("Disconnected during channel entry")
+                        radio.send_key(digit)
+                    time.sleep(0.35)
+                    if not running.is_set():
+                        raise ConnectionError("Disconnected before channel confirmation")
+                    confirmed_status = radio.request_status(timeout=2.0)
+                    confirmed_live = radio.request_live_state(timeout=0.8)
+                    self.ui_events.put(("status_request_complete", confirmed_status))
+                    self.ui_events.put(("live_state", confirmed_live, radio))
+                    confirmed_channel = (
+                        confirmed_live.channel_a if status.selected_vfo == "A"
+                        else confirmed_live.channel_b
+                    )
+                    if confirmed_status.selected_vfo != status.selected_vfo or confirmed_channel != target:
+                        raise RuntimeError(f"Radio did not confirm channel {target:03d}")
+                    self.ui_events.put(("memory_step_done", radio, target))
             except Exception as exc:
                 if kind in ("scan_bitmap", "scan_name"):
                     self.ui_events.put(("scan_error", radio, str(exc)))
+                elif kind == "memory_step":
+                    self.ui_events.put(("memory_step_error", radio, str(exc)))
                 else:
                     self.ui_events.put(("command_error", str(exc)))
             finally:
@@ -422,6 +480,22 @@ class RT95GUI(tk.Tk):
         self.last_command_text.set("Queued: A/B toggle")
         self.activity_text.set("A/B toggle queued. The selected VFO will update only after status confirmation.")
 
+    def step_memory(self, direction):
+        if not self.connected or self.memory_step_pending or len(self.memory_channels) < 2:
+            return
+        self.memory_step_pending = True
+        self._update_memory_buttons()
+        self.command_queue.put(("memory_step", (self.memory_channels, direction)))
+        self.activity_text.set("Changing channel; waiting for radio confirmation...")
+
+    def _update_memory_buttons(self):
+        state = (
+            tk.NORMAL if self.connected and len(self.memory_channels) > 1
+            and not self.memory_step_pending else tk.DISABLED
+        )
+        self.memory_down_button.configure(state=state)
+        self.memory_up_button.configure(state=state)
+
     def _set_keypad_state(self, state):
         for button in self.key_buttons + self.special_buttons:
             button.configure(state=state)
@@ -433,6 +507,8 @@ class RT95GUI(tk.Tk):
         self.connected = False
         self.worker_running.clear()
         self.status_request_pending = False
+        self.memory_step_pending = False
+        self._update_memory_buttons()
 
         if self.status_poll_after_id is not None:
             self.after_cancel(self.status_poll_after_id)
@@ -466,6 +542,8 @@ class RT95GUI(tk.Tk):
         self.channel_a_text.set("—")
         self.channel_b_text.set("—")
         self.channel_names.clear()
+        self.memory_channels = ()
+        self.memory_step_pending = False
         self.live_state = None
         self.memory_scan_text.set("Memory names: not loaded")
         self.cos_a_text.set("—")
@@ -514,6 +592,10 @@ class RT95GUI(tk.Tk):
                     if self.live_state is not None:
                         self._display_live_state(self.live_state)
 
+                elif kind == "programmed_channels" and self.radio is event[1]:
+                    self.memory_channels = event[2]
+                    self._update_memory_buttons()
+
                 elif kind == "scan_progress" and self.radio is event[1]:
                     done, total = event[2:]
                     if done == total:
@@ -523,6 +605,18 @@ class RT95GUI(tk.Tk):
 
                 elif kind == "scan_error" and self.radio is event[1]:
                     self.memory_scan_text.set(f"Memory names: load failed ({event[2]})")
+
+                elif kind == "memory_step_done" and self.radio is event[1]:
+                    self.memory_step_pending = False
+                    self._update_memory_buttons()
+                    self.last_command_text.set(f"Channel {event[2]:03d} selected")
+                    self.activity_text.set("Channel change confirmed by the radio.")
+
+                elif kind == "memory_step_error" and self.radio is event[1]:
+                    self.memory_step_pending = False
+                    self._update_memory_buttons()
+                    self.last_command_text.set("Channel change not confirmed")
+                    self.activity_text.set(f"Channel change failed: {event[2]}. Check the radio.")
 
                 elif kind == "status_pending":
                     self.status_request_pending = event[1]

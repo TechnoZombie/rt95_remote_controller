@@ -16,7 +16,8 @@ class MemoryGuiTests(unittest.TestCase):
             ui_events=events, channel_names={}, live_state=None,
             memory_scan_text=Mock(), connection_text=Mock(),
             connect_button=Mock(), disconnect_button=Mock(), port_combo=Mock(),
-            _set_keypad_state=Mock(), activity_text=Mock(), after=Mock(return_value="timer"),
+            _set_keypad_state=Mock(), _update_memory_buttons=Mock(),
+            activity_text=Mock(), after=Mock(return_value="timer"),
             status_request_pending=False, _command_worker=Mock(),
             _periodic_status_poll=Mock(), _process_ui_events=Mock(),
         )
@@ -102,7 +103,7 @@ class MemoryGuiTests(unittest.TestCase):
         worker = threading.Thread(target=RT95GUI._command_worker, args=(gui,))
         worker.start()
         try:
-            received = [events.get(timeout=2) for _ in range(5)]
+            received = [events.get(timeout=2) for _ in range(6)]
         finally:
             running.clear()
             tasks.put(None)
@@ -111,6 +112,7 @@ class MemoryGuiTests(unittest.TestCase):
         self.assertEqual(radio.read_block.call_args_list, [call(0x1940), call(0x1950)])
         self.assertEqual(radio.read_channel_name.call_args_list, [call(1), call(200)])
         self.assertEqual(received, [
+            ("programmed_channels", radio, (1, 200)),
             ("scan_progress", radio, 0, 2),
             ("channel_name", radio, 1, "FIRST"),
             ("scan_progress", radio, 1, 2),
