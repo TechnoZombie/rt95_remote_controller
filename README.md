@@ -18,6 +18,9 @@ the radio. The expanded settings monitor and individual programmable keys
 should be checked against your radio and firmware; not every combination has
 been verified on hardware.
 
+The AnyTone AT-778UV might also work, but this application has not been tested
+on that radio.
+
 ### Controls
 
 - The numeric keypad, `*` and `#` send microphone keypresses.
