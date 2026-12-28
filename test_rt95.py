@@ -42,17 +42,26 @@ class KeyCommandTests(unittest.TestCase):
         self.assertIs(RT95Key.A_PA, RT95Key.PA)
         self.assertIs(RT95Key.A_B, RT95Key.AB)
         self.radio.send_key(RT95Key.A_PA)
+        self.radio.send_key(RT95Key.PB)
+        self.radio.send_key(RT95Key.PC)
+        self.radio.send_key(RT95Key.PD)
         self.radio.toggle_vfo()
         self.radio.send_key(1)
         self.assertEqual(
             self.serial.frames,
             [
                 bytes.fromhex("41 00 01 00 41 00 00 06"),
+                bytes.fromhex("41 00 01 00 42 00 00 06"),
+                bytes.fromhex("41 00 01 00 43 00 00 06"),
+                bytes.fromhex("41 00 01 00 44 00 00 06"),
                 bytes.fromhex("41 00 01 00 2F 00 00 06"),
                 bytes.fromhex("41 00 01 00 01 00 00 06"),
             ],
         )
         self.assertEqual(RT95GUI._key_label(RT95Key.A_PA), "A/PA")
+        self.assertEqual(RT95GUI._key_label(RT95Key.PB), "B/PB")
+        self.assertEqual(RT95GUI._key_label(RT95Key.PC), "C/PC")
+        self.assertEqual(RT95GUI._key_label(RT95Key.PD), "D/PD")
         self.assertEqual(RT95GUI._key_label(RT95Key.A_B), "A/B")
 
     def test_invalid_key_does_not_send(self):

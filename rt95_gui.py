@@ -223,17 +223,37 @@ class RT95GUI(tk.Tk):
 
         self.a_pa_button = ttk.Button(
             special, text="A / PA", style="Action.TButton",
-            command=lambda: self.send_key(RT95Key.A_PA), state=tk.DISABLED, width=12
+            command=lambda: self.send_key(RT95Key.A_PA), state=tk.DISABLED, width=6
         )
-        self.a_pa_button.pack(side=tk.LEFT, padx=5)
+        self.a_pa_button.pack(side=tk.LEFT, padx=2)
+
+        self.pb_button = ttk.Button(
+            special, text="B / PB", style="Action.TButton",
+            command=lambda: self.send_key(RT95Key.PB), state=tk.DISABLED, width=6
+        )
+        self.pb_button.pack(side=tk.LEFT, padx=2)
+
+        self.pc_button = ttk.Button(
+            special, text="C / PC", style="Action.TButton",
+            command=lambda: self.send_key(RT95Key.PC), state=tk.DISABLED, width=6
+        )
+        self.pc_button.pack(side=tk.LEFT, padx=2)
+
+        self.pd_button = ttk.Button(
+            special, text="D / PD", style="Action.TButton",
+            command=lambda: self.send_key(RT95Key.PD), state=tk.DISABLED, width=6
+        )
+        self.pd_button.pack(side=tk.LEFT, padx=2)
 
         self.ab_button = ttk.Button(
             special, text="A / B", style="Action.TButton",
-            command=self.toggle_vfo, state=tk.DISABLED, width=12
+            command=self.toggle_vfo, state=tk.DISABLED, width=6
         )
-        self.ab_button.pack(side=tk.LEFT, padx=5)
+        self.ab_button.pack(side=tk.LEFT, padx=2)
 
-        self.special_buttons = [self.a_pa_button, self.ab_button]
+        self.special_buttons = [
+            self.a_pa_button, self.pb_button, self.pc_button, self.pd_button, self.ab_button
+        ]
 
         status_actions = ttk.Frame(keypad_frame)
         status_actions.pack(anchor=tk.CENTER, pady=(12, 0))
@@ -517,6 +537,12 @@ class RT95GUI(tk.Tk):
                 return "#"
             if key == RT95Key.A_PA:
                 return "A/PA"
+            if key == RT95Key.PB:
+                return "B/PB"
+            if key == RT95Key.PC:
+                return "C/PC"
+            if key == RT95Key.PD:
+                return "D/PD"
             if key == RT95Key.A_B:
                 return "A/B"
             return chr(key.value)

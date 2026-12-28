@@ -175,7 +175,7 @@ def decode_channel_name(block: bytes) -> str:
 
 
 class RT95Key(IntEnum):
-    """Key codes confirmed by controlled tests on the RT-95."""
+    """Key codes used by the RT-95 microphone interface."""
 
     STAR = 0x2A
     HASH = 0x23
@@ -193,6 +193,9 @@ class RT95Key(IntEnum):
     DIGIT_9 = 0x39
     PA = 0x41
     A_PA = PA
+    PB = 0x42
+    PC = 0x43
+    PD = 0x44
 
 
 @dataclass(frozen=True)
