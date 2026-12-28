@@ -222,31 +222,31 @@ class RT95GUI(tk.Tk):
         special.pack(anchor=tk.CENTER, pady=(8, 0))
 
         self.a_pa_button = ttk.Button(
-            special, text="A / PA", style="Action.TButton",
+            special, text="PA", style="Action.TButton",
             command=lambda: self.send_key(RT95Key.A_PA), state=tk.DISABLED, width=6
         )
         self.a_pa_button.pack(side=tk.LEFT, padx=2)
 
         self.pb_button = ttk.Button(
-            special, text="B / PB", style="Action.TButton",
+            special, text="PB", style="Action.TButton",
             command=lambda: self.send_key(RT95Key.PB), state=tk.DISABLED, width=6
         )
         self.pb_button.pack(side=tk.LEFT, padx=2)
 
         self.pc_button = ttk.Button(
-            special, text="C / PC", style="Action.TButton",
+            special, text="PC", style="Action.TButton",
             command=lambda: self.send_key(RT95Key.PC), state=tk.DISABLED, width=6
         )
         self.pc_button.pack(side=tk.LEFT, padx=2)
 
         self.pd_button = ttk.Button(
-            special, text="D / PD", style="Action.TButton",
+            special, text="PD", style="Action.TButton",
             command=lambda: self.send_key(RT95Key.PD), state=tk.DISABLED, width=6
         )
         self.pd_button.pack(side=tk.LEFT, padx=2)
 
         self.ab_button = ttk.Button(
-            special, text="A / B", style="Action.TButton",
+            special, text="A/B", style="Action.TButton",
             command=self.toggle_vfo, state=tk.DISABLED, width=6
         )
         self.ab_button.pack(side=tk.LEFT, padx=2)
@@ -258,12 +258,12 @@ class RT95GUI(tk.Tk):
         status_actions = ttk.Frame(keypad_frame)
         status_actions.pack(anchor=tk.CENTER, pady=(12, 0))
         self.memory_down_button = ttk.Button(
-            status_actions, text="Channel Down",
+            status_actions, text="MEM.DOWN",
             command=lambda: self.step_memory(-1), state=tk.DISABLED,
         )
         self.memory_down_button.pack(side=tk.LEFT, padx=5)
         self.memory_up_button = ttk.Button(
-            status_actions, text="Channel Up",
+            status_actions, text="MEM.UP",
             command=lambda: self.step_memory(1), state=tk.DISABLED,
         )
         self.memory_up_button.pack(side=tk.LEFT, padx=5)
