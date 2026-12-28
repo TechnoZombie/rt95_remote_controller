@@ -1,5 +1,6 @@
 # Local automation and configuration
 /.github/
+/resources/
 
 # Python environments and generated files
 .venv/
@@ -12,6 +13,8 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+/pyproject.toml
+/uv.lock
 
 # Serial captures and other logs
 *.log
