@@ -218,38 +218,35 @@ class RT95GUI(tk.Tk):
         for child in keypad.winfo_children():
             self.key_buttons.append(child)
 
-        special = ttk.Frame(keypad_frame)
-        special.pack(anchor=tk.CENTER, pady=(8, 0))
-
         self.a_pa_button = ttk.Button(
-            special, text="PA", style="Action.TButton",
+            keypad, text="PA", style="Action.TButton",
             command=lambda: self.send_key(RT95Key.A_PA), state=tk.DISABLED, width=6
         )
-        self.a_pa_button.pack(side=tk.LEFT, padx=2)
+        self.a_pa_button.grid(row=0, column=3, padx=(10, 5), pady=3, sticky="nsew")
 
         self.pb_button = ttk.Button(
-            special, text="PB", style="Action.TButton",
+            keypad, text="PB", style="Action.TButton",
             command=lambda: self.send_key(RT95Key.PB), state=tk.DISABLED, width=6
         )
-        self.pb_button.pack(side=tk.LEFT, padx=2)
+        self.pb_button.grid(row=1, column=3, padx=(10, 5), pady=3, sticky="nsew")
 
         self.pc_button = ttk.Button(
-            special, text="PC", style="Action.TButton",
+            keypad, text="PC", style="Action.TButton",
             command=lambda: self.send_key(RT95Key.PC), state=tk.DISABLED, width=6
         )
-        self.pc_button.pack(side=tk.LEFT, padx=2)
+        self.pc_button.grid(row=2, column=3, padx=(10, 5), pady=3, sticky="nsew")
 
         self.pd_button = ttk.Button(
-            special, text="PD", style="Action.TButton",
+            keypad, text="PD", style="Action.TButton",
             command=lambda: self.send_key(RT95Key.PD), state=tk.DISABLED, width=6
         )
-        self.pd_button.pack(side=tk.LEFT, padx=2)
+        self.pd_button.grid(row=3, column=3, padx=(10, 5), pady=3, sticky="nsew")
 
         self.ab_button = ttk.Button(
-            special, text="A/B", style="Action.TButton",
+            keypad, text="A/B", style="Action.TButton",
             command=self.toggle_vfo, state=tk.DISABLED, width=6
         )
-        self.ab_button.pack(side=tk.LEFT, padx=2)
+        self.ab_button.grid(row=4, column=0, columnspan=3, pady=(8, 0))
 
         self.special_buttons = [
             self.a_pa_button, self.pb_button, self.pc_button, self.pd_button, self.ab_button

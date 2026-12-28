@@ -1,8 +1,9 @@
 import queue
 import threading
+import tkinter as tk
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from rt95_gui import RT95GUI
 from rt95_protocol import RT95Key, RT95Protocol
@@ -92,6 +93,43 @@ class KeyCommandTests(unittest.TestCase):
         radio.request_status.assert_called_once_with(timeout=2.0)
         self.assertEqual(gui.ui_events.get_nowait()[0], "command_sent")
         self.assertEqual(gui.ui_events.get_nowait(), ("status_request_complete", status))
+
+
+class KeypadLayoutTests(unittest.TestCase):
+    def test_programmable_keys_are_to_the_right_and_ab_is_below(self):
+        with patch.object(RT95GUI, "refresh_ports"), patch.object(RT95GUI, "toggle_vfo") as toggle:
+            try:
+                gui = RT95GUI()
+            except tk.TclError as exc:
+                self.skipTest(f"Tk is unavailable: {exc}")
+            self.addCleanup(gui.destroy)
+            gui.withdraw()
+            gui.update_idletasks()
+            gui.send_key = Mock()
+
+            keys = (gui.a_pa_button, gui.pb_button, gui.pc_button, gui.pd_button)
+            self.assertTrue(all(str(button["state"]) == tk.DISABLED for button in keys))
+            for row, button in enumerate(keys):
+                with self.subTest(button=button["text"]):
+                    self.assertIs(button.master, gui.key_buttons[0].master)
+                    self.assertEqual((button.grid_info()["row"], button.grid_info()["column"]), (row, 3))
+                    self.assertGreater(button.winfo_x(), gui.key_buttons[row * 3 + 2].winfo_x())
+            self.assertEqual(
+                (gui.ab_button.grid_info()["row"], gui.ab_button.grid_info()["columnspan"]),
+                (4, 3),
+            )
+            self.assertGreater(gui.ab_button.winfo_y(), gui.key_buttons[-1].winfo_y())
+
+            gui._set_keypad_state(tk.NORMAL)
+            for button in keys:
+                button.invoke()
+            gui.ab_button.invoke()
+            self.assertEqual(gui.send_key.call_args_list, [
+                call(RT95Key.PA), call(RT95Key.PB), call(RT95Key.PC), call(RT95Key.PD),
+            ])
+            toggle.assert_called_once_with()
+            gui._set_keypad_state(tk.DISABLED)
+            self.assertTrue(all(str(button["state"]) == tk.DISABLED for button in gui.special_buttons))
 
 
 if __name__ == "__main__":
