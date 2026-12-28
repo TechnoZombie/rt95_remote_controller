@@ -1,0 +1,89 @@
+import queue
+import threading
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from rt95_gui import RT95GUI
+from rt95_protocol import RT95Key, RT95Protocol
+
+
+class FakeSerial:
+    is_open = True
+
+    def __init__(self):
+        self.frames = []
+
+    def write(self, frame):
+        self.frames.append(frame)
+        return len(frame)
+
+    def flush(self):
+        pass
+
+
+class KeyCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.radio = RT95Protocol(min_tx_interval=0)
+        self.serial = FakeSerial()
+        self.radio._serial = self.serial
+
+    def test_keypad_characters_send_ascii_frames(self):
+        for key in "0123456789*#":
+            with self.subTest(key=key):
+                self.radio.send_key(key)
+                self.assertEqual(
+                    self.serial.frames[-1],
+                    b"\x41\x00\x01\x00" + bytes([ord(key)]) + b"\x00\x00\x06",
+                )
+        self.assertEqual(len(self.serial.frames), 12)
+
+    def test_special_keys_and_numeric_codes(self):
+        self.assertIs(RT95Key.A_PA, RT95Key.PA)
+        self.assertIs(RT95Key.A_B, RT95Key.AB)
+        self.radio.send_key(RT95Key.A_PA)
+        self.radio.toggle_vfo()
+        self.radio.send_key(1)
+        self.assertEqual(
+            self.serial.frames,
+            [
+                bytes.fromhex("41 00 01 00 41 00 00 06"),
+                bytes.fromhex("41 00 01 00 2F 00 00 06"),
+                bytes.fromhex("41 00 01 00 01 00 00 06"),
+            ],
+        )
+        self.assertEqual(RT95GUI._key_label(RT95Key.A_PA), "A/PA")
+        self.assertEqual(RT95GUI._key_label(RT95Key.A_B), "A/B")
+
+    def test_invalid_key_does_not_send(self):
+        for key in ("", "12", "A", "²", "１", -1, 256):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    self.radio.send_key(key)
+        self.assertEqual(self.serial.frames, [])
+
+    def test_gui_worker_checks_status_after_toggle(self):
+        status = object()
+        radio = SimpleNamespace(
+            connected=True, toggle_vfo=Mock(), request_status=Mock(return_value=status)
+        )
+        gui = SimpleNamespace(
+            worker_running=threading.Event(),
+            command_queue=queue.Queue(),
+            ui_events=queue.Queue(),
+            radio=radio,
+        )
+        gui.worker_running.set()
+        gui.command_queue.put(("toggle_vfo", None))
+        gui.command_queue.put(None)
+        with patch("rt95_gui.time.sleep") as sleep:
+            RT95GUI._command_worker(gui)
+        radio.toggle_vfo.assert_called_once_with()
+        sleep.assert_called_once_with(0.35)
+        radio.request_status.assert_called_once_with(timeout=2.0)
+        self.assertEqual(gui.ui_events.get_nowait()[0], "command_sent")
+        self.assertEqual(gui.ui_events.get_nowait(), ("status_request_complete", status))
+
+
+if __name__ == "__main__":
+    unittest.main()
