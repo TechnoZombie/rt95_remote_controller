@@ -15,6 +15,8 @@ class MemoryGuiTests(unittest.TestCase):
         gui = SimpleNamespace(
             ui_events=events, channel_names={}, live_state=None,
             memory_scan_text=Mock(), connection_text=Mock(),
+            identity_text=Mock(), settings_text=Mock(),
+            detail_a_text=Mock(), detail_b_text=Mock(),
             connect_button=Mock(), disconnect_button=Mock(), port_combo=Mock(),
             _set_keypad_state=Mock(), _update_memory_buttons=Mock(),
             activity_text=Mock(), after=Mock(return_value="timer"),
@@ -29,6 +31,7 @@ class MemoryGuiTests(unittest.TestCase):
             RT95GUI._process_ui_events(gui)
         thread.return_value.start.assert_called_once_with()
         self.assertEqual(gui.command_queue.get_nowait(), ("status", None))
+        self.assertEqual(gui.command_queue.get_nowait(), ("identify", None))
         self.assertEqual(gui.command_queue.get_nowait(), ("scan_bitmap", (0, b"")))
         gui.after.assert_any_call(int(STATUS_POLL_SECONDS * 1000), gui._periodic_status_poll)
         self.assertEqual(gui.status_poll_after_id, "timer")
@@ -161,7 +164,8 @@ class MemoryGuiTests(unittest.TestCase):
         gui = SimpleNamespace(
             radio=radio, connected=True, ui_events=events,
             live_state=RT95LiveState(32, None), channel_a_text=Mock(),
-            channel_b_text=Mock(), activity_text=Mock(), after=Mock(),
+            channel_b_text=Mock(), detail_a_text=Mock(), detail_b_text=Mock(),
+            activity_text=Mock(), after=Mock(),
             _process_ui_events=Mock(),
         )
         events.put(("live_state_error", "old error", object()))

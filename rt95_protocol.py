@@ -42,6 +42,116 @@ MEMORY_COUNT = 200
 MEMORY_BITMAP_ADDRESS = 0x1940
 MEMORY_RECORD_SIZE = 32
 READ_BLOCK_SIZE = 16
+SETTINGS_ADDRESS = 0x3200
+VFO_RECORD_ADDRESSES = {"A": 0x1900, "B": 0x1920}
+CTCSS_TENTHS_HZ = (
+    625, 670, 693, 719, 744, 770, 797, 825, 854, 885,
+    915, 948, 974, 1000, 1035, 1072, 1109, 1148, 1188, 1230,
+    1273, 1318, 1365, 1413, 1462, 1514, 1567, 1598, 1622, 1655,
+    1679, 1713, 1738, 1773, 1799, 1835, 1862, 1899, 1928, 1966,
+    1995, 2035, 2065, 2107, 2181, 2257, 2291, 2336, 2418, 2503, 2541,
+)
+
+
+def decode_bcd_frequency(data: bytes) -> int:
+    if len(data) != 4 or any((byte >> 4) > 9 or (byte & 0x0F) > 9 for byte in data):
+        raise ValueError("Invalid frequency in radio record")
+    value = 0
+    for byte in data:
+        value = value * 100 + (byte >> 4) * 10 + (byte & 0x0F)
+    return value * 10
+
+
+def decode_tone(mode: int, ctcss: int, dcs_low: int, dcs_high: int) -> str:
+    parts = []
+    if mode & 1:
+        if ctcss < len(CTCSS_TENTHS_HZ):
+            tone = CTCSS_TENTHS_HZ[ctcss]
+            parts.append(f"CTCSS {tone // 10}.{tone % 10} Hz")
+        else:
+            parts.append("CTCSS custom" if ctcss == 0x33 else f"CTCSS unknown ({ctcss:#04x})")
+    if mode & 2:
+        code = dcs_low | ((dcs_high & 1) << 8)
+        polarity = " inverted" if dcs_high & 2 else ""
+        parts.append(f"DCS {code:03o}{polarity}")
+    return " + ".join(parts) if parts else "Off"
+
+
+@dataclass(frozen=True)
+class RT95ChannelDetails:
+    frequency_hz: Optional[int]
+    offset_hz: Optional[int]
+    duplex: str
+    bandwidth: str
+    power: str
+    rx_tone: str
+    tx_tone: str
+    tx_disabled: bool
+    name: Optional[str] = None
+
+    @classmethod
+    def from_record(cls, record: bytes, *, include_name: bool = False) -> "RT95ChannelDetails":
+        if len(record) != MEMORY_RECORD_SIZE:
+            raise ValueError("Incomplete radio channel record")
+        try:
+            frequency = decode_bcd_frequency(record[:4]) or None
+        except ValueError:
+            frequency = None
+        try:
+            offset = decode_bcd_frequency(record[4:8])
+        except ValueError:
+            offset = None
+        width = (record[10] >> 2) & 3
+        power = (record[9] >> 2) & 3
+        modes = record[11]
+        return cls(
+            frequency_hz=frequency,
+            offset_hz=offset,
+            duplex=("Simplex", "+", "-", "Split")[record[9] & 3],
+            bandwidth=("12.5 kHz", "20 kHz", "25 kHz", "Unknown")[width],
+            power=("Low", "Medium", "High", "Unknown")[power],
+            rx_tone=decode_tone((modes >> 2) & 3, record[12], record[14], record[15]),
+            tx_tone=decode_tone(modes & 3, record[13], record[16], record[17]),
+            tx_disabled=bool(record[10] & 1),
+            name=decode_channel_name(record[16:]) if include_name else None,
+        )
+
+
+@dataclass(frozen=True)
+class RT95Settings:
+    volume: int
+    squelch_a: int
+    squelch_b: int
+    dual_watch: bool
+
+    @classmethod
+    def from_block(cls, data: bytes) -> "RT95Settings":
+        if len(data) != READ_BLOCK_SIZE:
+            raise ValueError("Incomplete radio settings block")
+        volume, sql_a, sql_b = data[6] & 0x3F, data[4] & 0x0F, data[5] & 0x0F
+        if volume > 36 or sql_a > 9 or sql_b > 9:
+            raise ValueError("Invalid volume or squelch setting")
+        return cls(volume, sql_a, sql_b, bool(data[12] & 1))
+
+
+@dataclass(frozen=True)
+class RT95Identity:
+    model: str
+    firmware: str
+
+    @classmethod
+    def from_frame(cls, frame: bytes) -> "RT95Identity":
+        if len(frame) != 16 or frame[0] != 0x49 or frame[-1] != 0x06:
+            raise ValueError("Invalid radio identification reply")
+        def text(value: bytes) -> str:
+            value = value.replace(b"\x00", b"").strip()
+            if any(byte < 0x20 or byte > 0x7E for byte in value):
+                raise ValueError("Invalid radio identification text")
+            return value.decode("ascii")
+        model, firmware = text(frame[1:8]), text(frame[9:15])
+        if not model:
+            raise ValueError("Radio identification has no model")
+        return cls(model, firmware)
 
 
 def programmed_channels(bitmap: bytes) -> list[int]:
@@ -206,6 +316,7 @@ class RT95Protocol:
         self._status_condition = threading.Condition(self._state_lock)
         self._live_condition = threading.Condition(self._state_lock)
         self._block_condition = threading.Condition(self._state_lock)
+        self._identity_condition = threading.Condition(self._state_lock)
         self._last_status: Optional[RT95Status] = None
         self._status_generation = 0
         self._last_live_state: Optional[RT95LiveState] = None
@@ -213,6 +324,9 @@ class RT95Protocol:
         self._pending_block_request: Optional[bytes] = None
         self._last_block_data: Optional[bytes] = None
         self._block_generation = 0
+        self._identity_pending = False
+        self._identity_generation = 0
+        self._last_identity: Optional[RT95Identity] = None
         self._last_tx_time = 0.0
         self._rx_buffer = bytearray()
         self._unknown = bytearray()
@@ -428,6 +542,51 @@ class RT95Protocol:
         address = (channel - 1) * MEMORY_RECORD_SIZE + READ_BLOCK_SIZE
         return decode_channel_name(self.read_block(address))
 
+    def request_identity(self, timeout: float = 0.8, retries: int = 1) -> RT95Identity:
+        """Request the radio model and firmware without changing settings."""
+        if timeout <= 0 or retries < 0:
+            raise ValueError("Timeout must be positive and retries non-negative")
+        if not self.connected:
+            raise RuntimeError("RT-95 is not connected.")
+        with self._request_lock:
+            try:
+                with self._identity_condition:
+                    self._identity_pending = True
+                for attempt in range(retries + 1):
+                    with self._identity_condition:
+                        generation_before = self._identity_generation
+                    self._send_frame(b"\x02", label="IDENTIFY")
+                    deadline = time.monotonic() + timeout
+                    with self._identity_condition:
+                        while self._identity_generation == generation_before:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            self._identity_condition.wait(remaining)
+                        if self._identity_generation != generation_before and self._last_identity:
+                            return self._last_identity
+                    if attempt < retries:
+                        self._log("WARNING", "Radio identification timed out; retrying")
+            finally:
+                with self._identity_condition:
+                    self._identity_pending = False
+        raise TimeoutError("No valid RT-95 identification reply.")
+
+    def read_channel_details(self, slot: str, channel: Optional[int]) -> RT95ChannelDetails:
+        if slot not in VFO_RECORD_ADDRESSES:
+            raise ValueError("Slot must be A or B")
+        if channel is None:
+            address = VFO_RECORD_ADDRESSES[slot]
+        elif 1 <= channel <= MEMORY_COUNT:
+            address = (channel - 1) * MEMORY_RECORD_SIZE
+        else:
+            raise ValueError("Memory channel must be between 1 and 200")
+        record = self.read_block(address) + self.read_block(address + READ_BLOCK_SIZE)
+        return RT95ChannelDetails.from_record(record, include_name=channel is not None)
+
+    def read_settings(self) -> RT95Settings:
+        return RT95Settings.from_block(self.read_block(SETTINGS_ADDRESS))
+
     def get_last_status(self) -> Optional[RT95Status]:
         with self._state_lock:
             return self._last_status
@@ -487,6 +646,30 @@ class RT95Protocol:
         while self._rx_buffer:
             with self._state_lock:
                 pending_request = self._pending_block_request
+                identity_pending = self._identity_pending
+            if identity_pending and self._rx_buffer[0] == 0x02:
+                del self._rx_buffer[:1]
+                continue
+            if identity_pending and self._rx_buffer[0] == 0x49:
+                if len(self._rx_buffer) < 16:
+                    break
+                candidate = bytes(self._rx_buffer[:16])
+                try:
+                    identity = RT95Identity.from_frame(candidate)
+                except ValueError:
+                    self._record_malformed(candidate)
+                    self._unknown_recorded_malformed = True
+                    self._unknown.append(self._rx_buffer.pop(0))
+                    self._unknown_last_time = now
+                else:
+                    del self._rx_buffer[:16]
+                    self._flush_unknown()
+                    with self._identity_condition:
+                        if self._identity_pending:
+                            self._last_identity = identity
+                            self._identity_generation += 1
+                            self._identity_condition.notify_all()
+                continue
             pending_reply = b"\x57" + pending_request[1:] if pending_request else None
             if pending_request and self._rx_buffer.startswith(pending_request):
                 del self._rx_buffer[:len(pending_request)]

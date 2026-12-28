@@ -12,8 +12,8 @@ from typing import Optional
 import serial.tools.list_ports
 
 from rt95_protocol import (
-    MEMORY_BITMAP_ADDRESS, READ_BLOCK_SIZE, RT95Key, RT95LiveState,
-    RT95Protocol, RT95Status, programmed_channels,
+    MEMORY_BITMAP_ADDRESS, READ_BLOCK_SIZE, RT95ChannelDetails, RT95Key,
+    RT95LiveState, RT95Protocol, RT95Settings, RT95Status, programmed_channels,
 )
 
 
@@ -30,13 +30,29 @@ def next_memory_channel(channels: tuple[int, ...], current: int, direction: int)
     return channels[(bisect_left(channels, current) - 1) % len(channels)]
 
 
+def format_frequency(hz: Optional[int]) -> str:
+    if hz is None:
+        return "Unavailable"
+    return f"{hz // 1_000_000}.{hz % 1_000_000:06d} MHz"
+
+
+def format_channel_details(details: RT95ChannelDetails) -> str:
+    tx = " (TX disabled)" if details.tx_disabled else ""
+    return (
+        f"Frequency: {format_frequency(details.frequency_hz)}   |   {details.bandwidth}"
+        f"   |   TX power setting: {details.power}{tx}\n"
+        f"Shift: {details.duplex}   |   Offset / split: {format_frequency(details.offset_hz)}\n"
+        f"RX tone: {details.rx_tone}   |   TX tone: {details.tx_tone}"
+    )
+
+
 class RT95GUI(tk.Tk):
     def __init__(self):
         super().__init__()
 
         self.title(APP_TITLE)
-        self.geometry("650x650")
-        self.minsize(570, 600)
+        self.geometry("1020x780")
+        self.minsize(850, 720)
 
         self.radio: Optional[RT95Protocol] = None
         self.connected = False
@@ -52,6 +68,7 @@ class RT95GUI(tk.Tk):
         self.channel_names: dict[int, str] = {}
         self.memory_channels: tuple[int, ...] = ()
         self.memory_step_pending = False
+        self.monitor_pending = False
         self.live_state: Optional[RT95LiveState] = None
 
         self.connection_text = tk.StringVar(value="Disconnected")
@@ -60,6 +77,10 @@ class RT95GUI(tk.Tk):
         self.channel_a_text = tk.StringVar(value="—")
         self.channel_b_text = tk.StringVar(value="—")
         self.memory_scan_text = tk.StringVar(value="Memory names: not loaded")
+        self.identity_text = tk.StringVar(value="Radio identification: —")
+        self.settings_text = tk.StringVar(value="Volume / squelch / dual watch: —")
+        self.detail_a_text = tk.StringVar(value="Waiting for radio data...")
+        self.detail_b_text = tk.StringVar(value="Waiting for radio data...")
         self.cos_a_text = tk.StringVar(value="—")
         self.cos_b_text = tk.StringVar(value="—")
         self.last_command_text = tk.StringVar(value="No commands sent")
@@ -83,7 +104,7 @@ class RT95GUI(tk.Tk):
         style.configure("Title.TLabel", font=("Segoe UI", 17, "bold"))
         style.configure("Section.TLabelframe.Label", font=("Segoe UI", 10, "bold"))
         style.configure("StatusValue.TLabel", font=("Segoe UI", 15, "bold"))
-        style.configure("Key.TButton", font=("Segoe UI", 12, "bold"), padding=(8, 10))
+        style.configure("Key.TButton", font=("Segoe UI", 12, "bold"), padding=(8, 6))
         style.configure("Action.TButton", font=("Segoe UI", 10, "bold"), padding=(10, 7))
         style.configure("Muted.TLabel", foreground="#666666")
 
@@ -133,10 +154,15 @@ class RT95GUI(tk.Tk):
             row=1, column=1, columnspan=4, sticky=tk.W, pady=(9, 0)
         )
 
+        body = ttk.Frame(root)
+        body.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        body.columnconfigure(0, weight=3)
+        body.columnconfigure(1, weight=2)
+        body.rowconfigure(0, weight=1)
         status_frame = ttk.LabelFrame(
-            root, text="Radio status", padding=10, style="Section.TLabelframe"
+            body, text="Radio monitor", padding=10, style="Section.TLabelframe"
         )
-        status_frame.pack(fill=tk.X, pady=(0, 10))
+        status_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 
         status_grid = ttk.Frame(status_frame)
         status_grid.pack(fill=tk.X)
@@ -147,30 +173,24 @@ class RT95GUI(tk.Tk):
         self._status_cell(status_grid, "A channel", self.channel_a_text, 1, 0)
         self._status_cell(status_grid, "B channel", self.channel_b_text, 1, 1)
 
-        ttk.Label(
-            status_frame, textvariable=self.memory_scan_text,
-            style="Muted.TLabel", wraplength=590,
-        ).pack(anchor=tk.W, pady=(4, 0))
-        status_actions = ttk.Frame(status_frame)
-        status_actions.pack(fill=tk.X, pady=(8, 0))
-        self.memory_down_button = ttk.Button(
-            status_actions, text="Channel Down",
-            command=lambda: self.step_memory(-1), state=tk.DISABLED,
-        )
-        self.memory_down_button.pack(side=tk.LEFT, padx=(0, 5))
-        self.memory_up_button = ttk.Button(
-            status_actions, text="Channel Up",
-            command=lambda: self.step_memory(1), state=tk.DISABLED,
-        )
-        self.memory_up_button.pack(side=tk.LEFT)
-        ttk.Button(
-            status_actions, text="Request status now", command=self.request_status
-        ).pack(side=tk.RIGHT)
+        for caption, variable in (("A operating settings", self.detail_a_text),
+                                  ("B operating settings", self.detail_b_text)):
+            details = ttk.LabelFrame(status_frame, text=caption, padding=8)
+            details.pack(fill=tk.X, pady=(8, 0))
+            ttk.Label(
+                details, textvariable=variable, justify=tk.LEFT, wraplength=430,
+            ).pack(anchor=tk.W)
 
-        keypad_frame = ttk.LabelFrame(
-            root, text="Radio keypad", padding=10, style="Section.TLabelframe"
+        ttk.Label(status_frame, textvariable=self.settings_text, justify=tk.LEFT).pack(
+            anchor=tk.W, pady=(8, 0)
         )
-        keypad_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        ttk.Label(status_frame, textvariable=self.identity_text, style="Muted.TLabel").pack(
+            anchor=tk.W, pady=(4, 0)
+        )
+        keypad_frame = ttk.LabelFrame(
+            body, text="Radio keypad", padding=10, style="Section.TLabelframe"
+        )
+        keypad_frame.grid(row=0, column=1, sticky="nsew")
 
         keypad = ttk.Frame(keypad_frame)
         keypad.pack(anchor=tk.CENTER, pady=4)
@@ -191,7 +211,7 @@ class RT95GUI(tk.Tk):
                     width=8,
                     command=lambda value=key: self.send_key(value),
                     state=tk.DISABLED,
-                ).grid(row=row_index, column=col_index, padx=5, pady=5, sticky="nsew")
+                ).grid(row=row_index, column=col_index, padx=5, pady=3, sticky="nsew")
 
         # Keep references so connection state can enable/disable every key.
         self.key_buttons = []
@@ -214,6 +234,26 @@ class RT95GUI(tk.Tk):
         self.ab_button.pack(side=tk.LEFT, padx=5)
 
         self.special_buttons = [self.a_pa_button, self.ab_button]
+
+        status_actions = ttk.Frame(keypad_frame)
+        status_actions.pack(anchor=tk.CENTER, pady=(12, 0))
+        self.memory_down_button = ttk.Button(
+            status_actions, text="Channel Down",
+            command=lambda: self.step_memory(-1), state=tk.DISABLED,
+        )
+        self.memory_down_button.pack(side=tk.LEFT, padx=5)
+        self.memory_up_button = ttk.Button(
+            status_actions, text="Channel Up",
+            command=lambda: self.step_memory(1), state=tk.DISABLED,
+        )
+        self.memory_up_button.pack(side=tk.LEFT, padx=5)
+        ttk.Button(
+            keypad_frame, text="Request status now", command=self.request_status
+        ).pack(anchor=tk.CENTER, pady=(8, 0))
+        ttk.Label(
+            keypad_frame, textvariable=self.memory_scan_text,
+            style="Muted.TLabel", wraplength=300,
+        ).pack(anchor=tk.CENTER, pady=(8, 0))
 
         activity = ttk.LabelFrame(
             root, text="Activity", padding=10, style="Section.TLabelframe"
@@ -303,9 +343,14 @@ class RT95GUI(tk.Tk):
         self.channel_names.clear()
         self.memory_channels = ()
         self.memory_step_pending = False
+        self.monitor_pending = False
         self._update_memory_buttons()
         self.live_state = None
         self.memory_scan_text.set("Memory names: loading...")
+        self.identity_text.set("Radio identification: loading...")
+        self.settings_text.set("Volume / squelch / dual watch: loading...")
+        self.detail_a_text.set("Waiting for radio data...")
+        self.detail_b_text.set("Waiting for radio data...")
 
         self.connection_text.set(f"Connected — {radio.port} @ 9600 8N1")
         self.connect_button.configure(state=tk.DISABLED)
@@ -322,6 +367,7 @@ class RT95GUI(tk.Tk):
         self.worker_thread.start()
 
         self._enqueue_status_request()
+        self.command_queue.put(("identify", None))
         self.command_queue.put(("scan_bitmap", (0, b"")))
         self._schedule_status_poll()
 
@@ -353,12 +399,30 @@ class RT95GUI(tk.Tk):
                         status = radio.request_status(timeout=2.0)
                         self.ui_events.put(("status_request_complete", status))
                     except Exception as exc:
+                        self.ui_events.put(("status_error", radio, str(exc)))
                         self.ui_events.put(("command_error", str(exc)))
                     try:
                         live_state = radio.request_live_state(timeout=0.8)
                         self.ui_events.put(("live_state", live_state, radio))
                     except Exception as exc:
                         self.ui_events.put(("live_state_error", str(exc), radio))
+                elif kind == "identify":
+                    identity = radio.request_identity()
+                    self.ui_events.put(("identity", radio, identity))
+                elif kind == "monitor":
+                    stage, snapshot = value
+                    if stage in ("A", "B"):
+                        channel = snapshot.channel_a if stage == "A" else snapshot.channel_b
+                        details = radio.read_channel_details(stage, channel)
+                        latest = radio.request_live_state(timeout=0.8)
+                        self.ui_events.put(("live_state", latest, radio))
+                        latest_channel = latest.channel_a if stage == "A" else latest.channel_b
+                        if latest_channel == channel:
+                            if channel is not None and details.name is not None:
+                                self.ui_events.put(("channel_name", radio, channel, details.name))
+                            self.ui_events.put(("channel_details", radio, stage, channel, details))
+                    else:
+                        self.ui_events.put(("radio_settings", radio, radio.read_settings()))
                 elif kind == "toggle_vfo":
                     radio.toggle_vfo()
                     self.ui_events.put((
@@ -424,11 +488,24 @@ class RT95GUI(tk.Tk):
                     self.ui_events.put(("scan_error", radio, str(exc)))
                 elif kind == "memory_step":
                     self.ui_events.put(("memory_step_error", radio, str(exc)))
+                elif kind == "identify":
+                    self.ui_events.put(("identity_error", radio, str(exc)))
+                elif kind == "monitor":
+                    stage, snapshot = value
+                    self.ui_events.put(("monitor_error", radio, stage, snapshot, str(exc)))
                 else:
                     self.ui_events.put(("command_error", str(exc)))
             finally:
                 if kind == "status":
                     self.ui_events.put(("status_pending", False))
+                elif kind == "monitor" and running.is_set():
+                    stage, snapshot = value
+                    if stage == "A":
+                        command_queue.put(("monitor", ("B", snapshot)))
+                    elif stage == "B":
+                        command_queue.put(("monitor", ("settings", snapshot)))
+                    else:
+                        self.ui_events.put(("monitor_done", radio))
                 command_queue.task_done()
 
     @staticmethod
@@ -450,6 +527,11 @@ class RT95GUI(tk.Tk):
             return
         self.status_request_pending = True
         self.command_queue.put(("status", None))
+
+    def _schedule_monitor(self, state: RT95LiveState):
+        if self.connected and not self.monitor_pending:
+            self.monitor_pending = True
+            self.command_queue.put(("monitor", ("A", state)))
 
     def request_status(self):
         if not self.connected:
@@ -508,6 +590,7 @@ class RT95GUI(tk.Tk):
         self.worker_running.clear()
         self.status_request_pending = False
         self.memory_step_pending = False
+        self.monitor_pending = False
         self._update_memory_buttons()
 
         if self.status_poll_after_id is not None:
@@ -546,6 +629,10 @@ class RT95GUI(tk.Tk):
         self.memory_step_pending = False
         self.live_state = None
         self.memory_scan_text.set("Memory names: not loaded")
+        self.identity_text.set("Radio identification: —")
+        self.settings_text.set("Volume / squelch / dual watch: —")
+        self.detail_a_text.set("Waiting for radio data...")
+        self.detail_b_text.set("Waiting for radio data...")
         self.cos_a_text.set("—")
         self.cos_b_text.set("—")
         self.last_result_text.set("No status received")
@@ -576,16 +663,70 @@ class RT95GUI(tk.Tk):
                     # The on_status callback normally already updated the UI.
                     self._display_status(event[1])
 
+                elif kind == "status_error" and self.radio is event[1]:
+                    self.vfo_text.set("Unavailable")
+                    self.cos_a_text.set("Unavailable")
+                    self.cos_b_text.set("Unavailable")
+
                 elif kind == "live_state":
                     if self.connected and self.radio is event[2]:
+                        previous = self.live_state
+                        if previous is None or previous.channel_a != event[1].channel_a:
+                            self.detail_a_text.set("Updating...")
+                        if previous is None or previous.channel_b != event[1].channel_b:
+                            self.detail_b_text.set("Updating...")
                         self._display_live_state(event[1])
+                        self._schedule_monitor(event[1])
 
                 elif kind == "live_state_error":
                     if self.connected and self.radio is event[2]:
                         self.live_state = None
                         self.channel_a_text.set("Unavailable")
                         self.channel_b_text.set("Unavailable")
+                        self.detail_a_text.set("Unavailable")
+                        self.detail_b_text.set("Unavailable")
                         self.activity_text.set(f"Channel read failed: {event[1]}")
+
+                elif kind == "identity" and self.radio is event[1]:
+                    identity = event[2]
+                    firmware = identity.firmware or "unknown"
+                    self.identity_text.set(f"Radio: {identity.model}   |   Firmware: {firmware}")
+
+                elif kind == "identity_error" and self.radio is event[1]:
+                    self.identity_text.set(f"Radio identification unavailable: {event[2]}")
+
+                elif kind == "channel_details" and self.radio is event[1]:
+                    slot, channel, details = event[2:]
+                    if self.live_state is not None:
+                        current = self.live_state.channel_a if slot == "A" else self.live_state.channel_b
+                        if current == channel:
+                            variable = self.detail_a_text if slot == "A" else self.detail_b_text
+                            variable.set(format_channel_details(details))
+
+                elif kind == "radio_settings" and self.radio is event[1]:
+                    settings: RT95Settings = event[2]
+                    watch = "On" if settings.dual_watch else "Off"
+                    self.settings_text.set(
+                        f"Volume: {settings.volume}/36   |   Squelch A/B: "
+                        f"{settings.squelch_a}/{settings.squelch_b}   |   Dual watch: {watch}"
+                    )
+
+                elif kind == "monitor_error" and self.radio is event[1]:
+                    stage, snapshot, error = event[2:]
+                    if stage == "settings":
+                        self.settings_text.set(f"Radio settings unavailable: {error}")
+                    elif self.live_state is not None:
+                        current = self.live_state.channel_a if stage == "A" else self.live_state.channel_b
+                        expected = snapshot.channel_a if stage == "A" else snapshot.channel_b
+                        if current == expected:
+                            variable = self.detail_a_text if stage == "A" else self.detail_b_text
+                            variable.set(f"Settings unavailable: {error}")
+                            if expected is not None:
+                                self.channel_names.pop(expected, None)
+                                self._display_live_state(self.live_state)
+
+                elif kind == "monitor_done" and self.radio is event[1]:
+                    self.monitor_pending = False
 
                 elif kind == "channel_name" and self.radio is event[1]:
                     self.channel_names[event[2]] = event[3]
