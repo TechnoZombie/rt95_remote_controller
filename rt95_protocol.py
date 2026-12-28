@@ -43,6 +43,7 @@ class RT95Key(IntEnum):
     STAR = 0x2A
     HASH = 0x23
     AB = 0x2F
+    A_B = AB
     DIGIT_0 = 0x30
     DIGIT_1 = 0x31
     DIGIT_2 = 0x32
@@ -54,6 +55,7 @@ class RT95Key(IntEnum):
     DIGIT_8 = 0x38
     DIGIT_9 = 0x39
     PA = 0x41
+    A_PA = PA
 
 
 @dataclass(frozen=True)
@@ -222,9 +224,14 @@ class RT95Protocol:
 
     close = disconnect
 
-    def send_key(self, key: Union[int, RT95Key]) -> None:
-        """Send one key injection frame. No automatic retries."""
-        code = int(key)
+    def send_key(self, key: Union[str, int, RT95Key]) -> None:
+        """Send an ASCII keypad character or a numeric key code, without retries."""
+        if isinstance(key, str):
+            if len(key) != 1 or key not in "0123456789*#":
+                raise ValueError(f"Unsupported key: {key!r}")
+            code = ord(key)
+        else:
+            code = int(key)
         if not 0 <= code <= 0xFF:
             raise ValueError("Key code must fit in one byte.")
         frame = FRAME_PREFIX + bytes((code, 0x00, 0x00, 0x06))
