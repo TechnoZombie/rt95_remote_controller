@@ -19,7 +19,7 @@ class MemoryNavigationTests(unittest.TestCase):
         )
         tasks.put(("memory_step", ((1, 31, 32, 100), direction)))
         tasks.put(None)
-        with patch("rt95_gui.time.sleep"):
+        with patch("rt95_core.time.sleep"):
             RT95GUI._command_worker(gui)
         result = []
         while not events.empty():
@@ -101,7 +101,7 @@ class MemoryNavigationTests(unittest.TestCase):
         RT95GUI.select_memory(gui, 1)
         gui.command_queue.put(None)
         gui.worker_running.set()
-        with patch("rt95_gui.time.sleep"):
+        with patch("rt95_core.time.sleep"):
             RT95GUI._command_worker(gui)
         self.assertEqual(radio.send_key.call_args_list, [call("1"), call("0"), call("0")])
         events = list(gui.ui_events.queue)

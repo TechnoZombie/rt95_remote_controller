@@ -1,0 +1,11 @@
+.gradle/
+.kotlin/
+.cxx/
+.externalNativeBuild/
+build/
+local.properties
+keystore.properties
+signing.properties
+*.apk
+*.aab
+*.hprof

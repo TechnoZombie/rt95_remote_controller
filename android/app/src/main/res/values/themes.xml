@@ -1,0 +1,6 @@
+<resources>
+    <color name="chassis">#141619</color>
+    <style name="Theme.Rt95" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/chassis</item>
+    </style>
+</resources>
