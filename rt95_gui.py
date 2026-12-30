@@ -95,6 +95,7 @@ class RT95GUI(tk.Tk):
         self.channel_details: dict[str, RT95ChannelDetails] = {}
 
         self.lcd_theme = tk.StringVar(value=load_lcd_theme(THEME_FILE))
+        self.dual_watch = tk.BooleanVar(value=True)
         self.connection_text = tk.StringVar(value="Disconnected")
         self.port_text = tk.StringVar()
         self.vfo_text = tk.StringVar(value="—")
@@ -247,7 +248,8 @@ class RT95GUI(tk.Tk):
         bezel.rowconfigure(0, weight=1)
         self.screens = {"A": VfoScreen(bezel, "A"), "B": VfoScreen(bezel, "B")}
         self.screens["A"].grid(row=0, column=0, sticky="nsew")
-        tk.Frame(bezel, bg=BEZEL, width=3).grid(row=0, column=1, sticky="ns")
+        self.screen_divider = tk.Frame(bezel, bg=BEZEL, width=3)
+        self.screen_divider.grid(row=0, column=1, sticky="ns")
         self.screens["B"].grid(row=0, column=2, sticky="nsew")
 
         self.lcd_footer = tk.Frame(bezel, padx=12, pady=6)
@@ -352,6 +354,8 @@ class RT95GUI(tk.Tk):
                 screen.show(selected=self.vfo_text.get() == side)
 
         watch(self.vfo_text, show_vfo)
+        for variable in (self.vfo_text, self.dual_watch):
+            watch(variable, self._layout_screens)
         for side, channel, cos, detail in (
             ("A", self.channel_a_text, self.cos_a_text, self.detail_a_text),
             ("B", self.channel_b_text, self.cos_b_text, self.detail_b_text),
@@ -364,6 +368,23 @@ class RT95GUI(tk.Tk):
         watch(self.lcd_theme, self._show_connection)
         for variable in (self.vfo_text, self.channel_a_text, self.channel_b_text):
             watch(variable, self._highlight_memory)
+
+    def _layout_screens(self):
+        """Like the radio, show only the selected VFO when dual watch is off."""
+        selected = self.vfo_text.get()
+        single = not self.dual_watch.get()
+        if single and selected == "Unavailable":
+            return  # A missed status reply should not make the display jump.
+        if single and selected in self.screens:
+            for side, screen in self.screens.items():
+                if side != selected:
+                    screen.grid_remove()
+            self.screen_divider.grid_remove()
+            self.screens[selected].grid(row=0, column=0, columnspan=3, sticky="nsew")
+        else:
+            self.screens["A"].grid(row=0, column=0, columnspan=1, sticky="nsew")
+            self.screen_divider.grid()
+            self.screens["B"].grid(row=0, column=2, columnspan=1, sticky="nsew")
 
     def _show_details(self, side: str, text: str):
         details = self.channel_details.get(side)
@@ -760,6 +781,7 @@ class RT95GUI(tk.Tk):
         self.memory_channels = ()
         self.memory_step_pending = False
         self.live_state = None
+        self.dual_watch.set(True)
         self.memory_list.set_channels((), {})
         self.memory_scan_text.set("Memory names: not loaded")
         self.identity_text.set("Radio identification: —")
@@ -839,6 +861,7 @@ class RT95GUI(tk.Tk):
 
                 elif kind == "radio_settings" and self.radio is event[1]:
                     settings: RT95Settings = event[2]
+                    self.dual_watch.set(settings.dual_watch)
                     watch = "On" if settings.dual_watch else "Off"
                     self.settings_text.set(
                         f"Volume: {settings.volume}/36   |   Squelch A/B: "

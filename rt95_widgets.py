@@ -303,7 +303,9 @@ class VfoScreen(tk.Canvas):
         busy = "BUSY ?" if self.cos == "Unavailable" else "BUSY"
         self._badge(width - 68, 14, busy, ink, ghost, background, self.cos == "ACTIVE")
 
-        self._text(12, 58, self.channel, ink, 17)
+        # A lone screen (dual watch off) has room for a larger, centred readout.
+        wide = width > 500
+        self._text(12, 58, self.channel, ink, 20 if wide else 17)
 
         details = self.details
         frequency = "---.---"
@@ -312,27 +314,45 @@ class VfoScreen(tk.Canvas):
             hz = details.frequency_hz
             frequency = f"{hz // 1_000_000}.{hz % 1_000_000 // 1000:03d}"
             fine = f"{hz % 1000 // 10:02d}"
-        x = draw_digits(self, frequency, 14, 82, 29, 58, ink, ghost)
-        x = draw_digits(self, fine, x + 2, 106, 17, 34, ink, ghost)
-        self._text(x, 89, "MHz", ink, 9)
+        digit_w, digit_h, fine_w, fine_h = (44, 84, 26, 50) if wide else (29, 58, 17, 34)
+        drawn = len(self.find_all())
+        x = draw_digits(self, frequency, 14, 82, digit_w, digit_h, ink, ghost)
+        x = draw_digits(self, fine, x + 2, 82 + digit_h - fine_h, fine_w, fine_h, ink, ghost)
+        self._text(x, 89, "MHz", ink, 12 if wide else 9)
+        if wide:
+            digits = self.find_all()[drawn:]
+            left, _, right, _ = self.bbox(*digits)
+            for item in digits:
+                self.move(item, (width - left - right) / 2, 0)
 
         if details is None:
-            self._text(12, 170, self.message, ink, 10, width=width - 24, anchor=tk.NW)
+            self._text(
+                12, 190 if wide else 170, self.message, ink, 10,
+                width=width - 24, anchor=tk.NW,
+            )
             return
 
         shift = {"Simplex": "SIMPLEX", "+": "DUP +", "-": "DUP −", "Split": "SPLIT"}
         x = 12
+        tags_y = 174 if wide else 156
         power = {"Medium": "MID"}.get(details.power, details.power.upper())
         for label in (details.bandwidth, f"PWR {power}",
                       shift.get(details.duplex, details.duplex)):
-            x = self._badge(x, 156, label, ink, ghost, background, True) + 8
+            x = self._badge(x, tags_y, label, ink, ghost, background, True) + 8
         if details.tx_disabled:
-            self._badge(x, 156, "TX OFF", ink, ghost, background, True)
+            self._badge(x, tags_y, "TX OFF", ink, ghost, background, True)
 
         offset = details.offset_hz
         offset_text = "Unavailable" if offset is None else f"{offset / 1_000_000:.6f} MHz"
         rows = (("OFFSET", offset_text), ("RX TONE", details.rx_tone),
                 ("TX TONE", details.tx_tone))
+        if wide:
+            column = (width - 24) / len(rows)
+            for index, (caption, value) in enumerate(rows):
+                left = 12 + index * column
+                self._text(left, 204, caption, ink, 8, anchor=tk.NW)
+                self._text(left, 219, value, ink, 10, width=column - 10, anchor=tk.NW)
+            return
         y = 190
         for caption, value in rows:
             self._text(12, y, caption, ink, 8, anchor=tk.NW)

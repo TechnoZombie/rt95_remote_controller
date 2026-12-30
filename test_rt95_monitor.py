@@ -208,6 +208,24 @@ class MonitorSchedulingTests(unittest.TestCase):
         radio.send_key.assert_called_once_with("3")
         self.assertEqual(tasks.get_nowait(), ("monitor", ("B", snapshot)))
 
+    def test_dual_watch_off_shows_only_the_selected_vfo(self):
+        screens = {"A": Mock(), "B": Mock()}
+        gui = SimpleNamespace(
+            screens=screens, screen_divider=Mock(),
+            vfo_text=Mock(get=Mock(return_value="B")),
+            dual_watch=Mock(get=Mock(return_value=False)),
+        )
+        RT95GUI._layout_screens(gui)
+        screens["A"].grid_remove.assert_called_once_with()
+        screens["B"].grid.assert_called_once_with(row=0, column=0, columnspan=3, sticky="nsew")
+        gui.vfo_text.get.return_value = "Unavailable"
+        RT95GUI._layout_screens(gui)
+        screens["A"].grid.assert_not_called()
+        gui.dual_watch.get.return_value = True
+        RT95GUI._layout_screens(gui)
+        screens["A"].grid.assert_called_once()
+        self.assertEqual(screens["B"].grid.call_args.kwargs["column"], 2)
+
     def test_stale_channel_details_are_not_displayed(self):
         radio = object()
         events = queue.Queue()

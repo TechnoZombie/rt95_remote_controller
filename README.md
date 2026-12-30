@@ -5,6 +5,11 @@
   <img src="images/03.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
   <img src="images/04.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
 </div>
+<div style="text-align:center">
+<img src="images/05.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">  
+<img src="images/06.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
+<img src="images/07.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
+</div>
 
 A Python desktop application for remotely operating and monitoring a Retevis
 RT-95 through its microphone-port programming cable. It provides a virtual
@@ -41,7 +46,8 @@ on that radio.
 
 The window is styled like a dual-band mobile radio: an LCD shows A and B side by
 side (`MAIN` marks the selected VFO, `BUSY` marks COS activity) and lights up
-when connected, with a hand-microphone keypad beside it. The `DISPLAY` selector
+when connected, with a hand-microphone keypad beside it. As on the radio, only the
+selected VFO is shown when dual watch is off. The `DISPLAY` selector
 switches the LCD between amber (default), white and dark backgrounds. The choice
 is remembered in `.rt95_lcd_theme` in your user folder.
 
