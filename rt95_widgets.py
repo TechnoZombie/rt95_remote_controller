@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
 from typing import Callable, Optional
 
 from rt95_protocol import RT95ChannelDetails
@@ -18,9 +19,12 @@ ACCENT = "#ff9f1c"
 LED_ON = "#3ddc84"
 LED_OFF = "#e5484d"
 
-# background, ink, unlit segments
-LCD_LIT = ("#f5a83a", "#1d1304", "#e79c33")
-LCD_DARK = ("#4b3d26", "#1f190d", "#453822")
+# Each theme is (connected, disconnected); colours are background, ink, unlit segments.
+LCD_THEMES = {
+    "Amber": (("#f5a83a", "#1d1304", "#e79c33"), ("#4b3d26", "#1f190d", "#453822")),
+    "White": (("#f2f4f5", "#14181c", "#e1e5e8"), ("#a9aeb3", "#4a5056", "#a0a5aa")),
+    "Dark": (("#1c1f23", "#e8edf2", "#292d33"), ("#1c1f23", "#656c75", "#24282d")),
+}
 
 FONT = "Segoe UI"
 
@@ -115,6 +119,13 @@ class PanelButton(tk.Canvas):
 
     __getitem__ = cget
 
+    def restyle(self, *, text: Optional[str] = None, fill: Optional[str] = None,
+                foreground: Optional[str] = None):
+        self._update(
+            _label=text if text is not None else self._label,
+            _face=fill or self._face, _ink=foreground or self._ink,
+        )
+
     def invoke(self):
         if self._enabled:
             self._command()
@@ -156,15 +167,120 @@ class PanelButton(tk.Canvas):
         )
 
 
+class MemoryList(tk.Frame):
+    """Scrollable three-column grid with one key per programmed memory channel."""
+
+    COLUMNS = 3
+    FACE = "#31363e"
+    ACTIVE_FACE = "#c96f00"
+
+    def __init__(self, parent, on_select: Callable[[int], None]):
+        super().__init__(
+            parent, bg=PANEL, highlightthickness=1, highlightbackground=EDGE,
+            padx=10, pady=14,
+        )
+        self.buttons: dict[int, PanelButton] = {}
+        self._on_select = on_select
+        self._enabled = False
+        self._active: Optional[int] = None
+
+        tk.Label(
+            self, text="MEMORY LIST", bg=PANEL, fg=MUTED, font=(FONT, 9, "bold")
+        ).pack(pady=(0, 10))
+        area = tk.Frame(self, bg=PANEL)
+        area.pack(fill=tk.BOTH, expand=True)
+        self._view = tk.Canvas(area, width=246, height=1, bg=PANEL, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(
+            area, command=self._view.yview, style="Radio.Vertical.TScrollbar"
+        )
+        self._view.configure(yscrollcommand=scrollbar.set)
+        self._view.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self._rows = tk.Frame(self._view, bg=PANEL)
+        self._view.create_window(0, 0, window=self._rows, anchor=tk.NW)
+        self._rows.bind(
+            "<Configure>",
+            lambda event: self._view.configure(scrollregion=(0, 0, event.width, event.height)),
+        )
+        self._empty = tk.Label(
+            self._rows, text="Connect to load\nchannels", bg=PANEL, fg=MUTED,
+            font=(FONT, 9), width=30,
+        )
+        self._empty.grid(row=0, column=0, columnspan=self.COLUMNS, pady=8)
+        self.winfo_toplevel().bind("<MouseWheel>", self._scroll, add="+")
+
+    def set_channels(self, channels: tuple[int, ...], names: dict[int, str]):
+        for button in self.buttons.values():
+            button.destroy()
+        self.buttons = {}
+        self._view.yview_moveto(0)
+        if channels:
+            self._empty.grid_remove()
+        else:
+            self._empty.grid()
+        for index, channel in enumerate(channels):
+            button = PanelButton(
+                self._rows, self._caption(channel, names.get(channel)),
+                lambda value=channel: self._on_select(value), width=80, height=34,
+                font_size=9, state=tk.NORMAL if self._enabled else tk.DISABLED,
+            )
+            button.grid(
+                row=index // self.COLUMNS, column=index % self.COLUMNS, padx=1, pady=1
+            )
+            button.bind("<FocusIn>", lambda _, b=button: self._reveal(b), add="+")
+            self.buttons[channel] = button
+        active, self._active = self._active, None
+        self.set_active(active)
+
+    def set_name(self, channel: int, name: str):
+        if channel in self.buttons:
+            self.buttons[channel].restyle(text=self._caption(channel, name))
+
+    def set_enabled(self, enabled: bool):
+        self._enabled = enabled
+        for button in self.buttons.values():
+            button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+
+    def set_active(self, channel: Optional[int]):
+        if channel == self._active:
+            return
+        if self._active in self.buttons:
+            self.buttons[self._active].restyle(fill=self.FACE)
+        self._active = channel
+        if channel in self.buttons:
+            self.buttons[channel].restyle(fill=self.ACTIVE_FACE)
+            self._reveal(self.buttons[channel])
+
+    @staticmethod
+    def _caption(channel: int, name: Optional[str]) -> str:
+        # Unnamed channels (or names still loading) need something to identify them.
+        return name or f"CH{channel:03d}"
+
+    def _reveal(self, button: PanelButton):
+        self.update_idletasks()
+        total, visible = self._rows.winfo_height(), self._view.winfo_height()
+        if visible <= 1 or total <= visible:
+            return
+        top = self._view.canvasy(0)
+        y, height = button.winfo_y(), button.winfo_height()
+        if y < top or y + height > top + visible:
+            self._view.yview_moveto(max(0, y - (visible - height) / 2) / total)
+
+    def _scroll(self, event):
+        if (str(event.widget).startswith(str(self))
+                and self._rows.winfo_height() > self._view.winfo_height()):
+            self._view.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+
 class VfoScreen(tk.Canvas):
     """One side of the dual-band LCD."""
 
     def __init__(self, parent, side: str):
         super().__init__(
-            parent, width=320, height=268, bg=LCD_DARK[0], highlightthickness=0
+            parent, width=320, height=268, highlightthickness=0
         )
         self.side = side
-        self.lit = False
+        self.palette = LCD_THEMES["Amber"][1]
         self.selected = False
         self.cos = "—"
         self.channel = "—"
@@ -178,7 +294,7 @@ class VfoScreen(tk.Canvas):
 
     def redraw(self):
         self.delete("all")
-        background, ink, ghost = LCD_LIT if self.lit else LCD_DARK
+        background, ink, ghost = self.palette
         super().configure(bg=background)
         width = self.winfo_width() if self.winfo_width() > 1 else 320
 

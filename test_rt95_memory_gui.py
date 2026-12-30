@@ -147,6 +147,7 @@ class MemoryGuiTests(unittest.TestCase):
             radio=radio, connected=True, ui_events=events, channel_names={},
             live_state=RT95LiveState(32, None), channel_a_text=Mock(),
             channel_b_text=Mock(), memory_scan_text=Mock(), after=Mock(),
+            memory_list=Mock(),
         )
         gui._display_live_state = lambda state: RT95GUI._display_live_state(gui, state)
         gui._process_ui_events = Mock()

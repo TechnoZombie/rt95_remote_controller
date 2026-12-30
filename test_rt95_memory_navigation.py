@@ -82,11 +82,36 @@ class MemoryNavigationTests(unittest.TestCase):
         events = self.run_step(radio)
         self.assertEqual(events[-1], ("memory_step_error", radio, "Radio did not confirm channel 032"))
 
+    def test_selecting_from_list_enters_that_channel_once(self):
+        status = SimpleNamespace(selected_vfo="A")
+        radio = SimpleNamespace(
+            connected=True, request_status=Mock(return_value=status),
+            request_live_state=Mock(side_effect=[
+                RT95LiveState(1, None), RT95LiveState(100, None),
+            ]), send_key=Mock(),
+        )
+        gui = SimpleNamespace(
+            connected=True, memory_channels=(1, 100), memory_step_pending=False,
+            command_queue=queue.Queue(), activity_text=Mock(), _update_memory_buttons=Mock(),
+            radio=radio, worker_running=threading.Event(), ui_events=queue.Queue(),
+        )
+        RT95GUI.select_memory(gui, 2)
+        self.assertTrue(gui.command_queue.empty())
+        RT95GUI.select_memory(gui, 100)
+        RT95GUI.select_memory(gui, 1)
+        gui.command_queue.put(None)
+        gui.worker_running.set()
+        with patch("rt95_gui.time.sleep"):
+            RT95GUI._command_worker(gui)
+        self.assertEqual(radio.send_key.call_args_list, [call("1"), call("0"), call("0")])
+        events = list(gui.ui_events.queue)
+        self.assertEqual(events[-1], ("memory_step_done", radio, 100))
+
     def test_navigation_waits_for_bitmap_and_disables_during_request(self):
         gui = SimpleNamespace(
             connected=True, memory_channels=(), memory_step_pending=False,
             memory_down_button=Mock(), memory_up_button=Mock(), command_queue=queue.Queue(),
-            activity_text=Mock(),
+            activity_text=Mock(), memory_list=Mock(),
         )
         gui._update_memory_buttons = lambda: RT95GUI._update_memory_buttons(gui)
         RT95GUI.step_memory(gui, 1)

@@ -6,6 +6,7 @@ import threading
 import time
 import tkinter as tk
 from bisect import bisect_left, bisect_right
+from pathlib import Path
 from tkinter import ttk, messagebox
 from typing import Optional
 
@@ -16,13 +17,29 @@ from rt95_protocol import (
     RT95LiveState, RT95Protocol, RT95Settings, RT95Status, programmed_channels,
 )
 from rt95_widgets import (
-    ACCENT, BEZEL, CHASSIS, EDGE, FONT, LCD_DARK, LCD_LIT, LED_OFF, LED_ON, MUTED,
-    PANEL, TEXT, PanelButton, VfoScreen,
+    ACCENT, BEZEL, CHASSIS, EDGE, FONT, LCD_THEMES, LED_OFF, LED_ON, MUTED,
+    PANEL, TEXT, MemoryList, PanelButton, VfoScreen,
 )
 
 
 APP_TITLE = "RT-95 Control"
 STATUS_POLL_SECONDS = 2.0
+THEME_FILE = Path.home() / ".rt95_lcd_theme"
+
+
+def load_lcd_theme(path: Path) -> str:
+    try:
+        theme = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return "Amber"
+    return theme if theme in LCD_THEMES else "Amber"
+
+
+def save_lcd_theme(path: Path, theme: str) -> None:
+    try:
+        path.write_text(theme, encoding="utf-8")
+    except OSError as exc:
+        logging.getLogger("rt95").warning("Could not save display theme: %s", exc)
 
 
 def next_memory_channel(channels: tuple[int, ...], current: int, direction: int) -> int:
@@ -55,8 +72,8 @@ class RT95GUI(tk.Tk):
         super().__init__()
 
         self.title(APP_TITLE)
-        self.geometry("1080x720")
-        self.minsize(1040, 710)
+        self.geometry("1360x720")
+        self.minsize(1340, 710)
         self.configure(bg=CHASSIS)
 
         self.radio: Optional[RT95Protocol] = None
@@ -77,6 +94,7 @@ class RT95GUI(tk.Tk):
         self.live_state: Optional[RT95LiveState] = None
         self.channel_details: dict[str, RT95ChannelDetails] = {}
 
+        self.lcd_theme = tk.StringVar(value=load_lcd_theme(THEME_FILE))
         self.connection_text = tk.StringVar(value="Disconnected")
         self.port_text = tk.StringVar()
         self.vfo_text = tk.StringVar(value="—")
@@ -107,6 +125,10 @@ class RT95GUI(tk.Tk):
         except tk.TclError:
             pass
 
+        style.configure(
+            "Radio.Vertical.TScrollbar", background=EDGE, troughcolor=BEZEL,
+            arrowcolor=ACCENT, bordercolor=PANEL, lightcolor=EDGE, darkcolor=EDGE,
+        )
         style.configure(
             "Radio.TCombobox", fieldbackground=BEZEL, background=PANEL, foreground=TEXT,
             arrowcolor=ACCENT, bordercolor=EDGE, lightcolor=EDGE, darkcolor=EDGE,
@@ -146,6 +168,8 @@ class RT95GUI(tk.Tk):
         body.columnconfigure(0, weight=1)
         body.rowconfigure(0, weight=1)
         self._build_faceplate(body)
+        self.memory_list = MemoryList(body, self.select_memory)
+        self.memory_list.grid(row=0, column=1, sticky="nsew", padx=(0, 10))
         self._build_microphone(body)
 
         activity = self._panel(root, padx=12, pady=6)
@@ -226,11 +250,11 @@ class RT95GUI(tk.Tk):
         tk.Frame(bezel, bg=BEZEL, width=3).grid(row=0, column=1, sticky="ns")
         self.screens["B"].grid(row=0, column=2, sticky="nsew")
 
-        self.lcd_footer = tk.Frame(bezel, bg=LCD_DARK[0], padx=12, pady=6)
+        self.lcd_footer = tk.Frame(bezel, padx=12, pady=6)
         self.lcd_footer.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(3, 0))
         for variable in (self.settings_text, self.identity_text):
             tk.Label(
-                self.lcd_footer, textvariable=variable, bg=LCD_DARK[0], fg=LCD_DARK[1],
+                self.lcd_footer, textvariable=variable,
                 font=(FONT, 9, "bold"), anchor=tk.W, justify=tk.LEFT, wraplength=610,
             ).pack(fill=tk.X)
 
@@ -252,13 +276,28 @@ class RT95GUI(tk.Tk):
         ):
             button.grid(row=0, column=column, sticky="ew", padx=4)
 
+        info = tk.Frame(faceplate, bg=PANEL)
+        info.pack(fill=tk.X, padx=4, pady=(8, 0))
         self._label(
-            faceplate, textvariable=self.memory_scan_text, size=9, colour=MUTED
-        ).pack(pady=(8, 0))
+            info, textvariable=self.memory_scan_text, size=9, colour=MUTED
+        ).pack(side=tk.LEFT)
+        for theme in reversed(LCD_THEMES):
+            tk.Radiobutton(
+                info, text=theme.upper(), value=theme, variable=self.lcd_theme,
+                command=lambda: save_lcd_theme(THEME_FILE, self.lcd_theme.get()),
+                indicatoron=False, width=7, font=(FONT, 8, "bold"), bg="#31363e",
+                fg=TEXT, selectcolor="#c96f00", activebackground=EDGE,
+                activeforeground=TEXT, relief=tk.FLAT, offrelief=tk.FLAT,
+                borderwidth=0, pady=3, highlightthickness=1,
+                highlightbackground=PANEL, highlightcolor=ACCENT,
+            ).pack(side=tk.RIGHT, padx=1)
+        self._label(
+            info, text="DISPLAY", size=8, weight="bold", colour=MUTED
+        ).pack(side=tk.RIGHT, padx=(0, 8))
 
     def _build_microphone(self, body):
         microphone = self._panel(body, padx=14, pady=14)
-        microphone.grid(row=0, column=1, sticky="ns")
+        microphone.grid(row=0, column=2, sticky="ns")
         self._label(
             microphone, text="DTMF MICROPHONE", size=9, weight="bold", colour=MUTED
         ).pack()
@@ -322,6 +361,9 @@ class RT95GUI(tk.Tk):
             watch(cos, lambda s=screen, v=cos: s.show(cos=v.get()))
             watch(detail, lambda s=side, v=detail: self._show_details(s, v.get()))
         watch(self.connection_text, self._show_connection)
+        watch(self.lcd_theme, self._show_connection)
+        for variable in (self.vfo_text, self.channel_a_text, self.channel_b_text):
+            watch(variable, self._highlight_memory)
 
     def _show_details(self, side: str, text: str):
         details = self.channel_details.get(side)
@@ -336,12 +378,14 @@ class RT95GUI(tk.Tk):
         self.connection_led.create_oval(
             2, 2, 12, 12, fill=LED_ON if online else LED_OFF, width=0
         )
-        background, ink, _ = LCD_LIT if online else LCD_DARK
+        lit, dimmed = LCD_THEMES[self.lcd_theme.get()]
+        palette = lit if online else dimmed
+        background, ink, _ = palette
         self.lcd_footer.configure(bg=background)
         for label in self.lcd_footer.winfo_children():
             label.configure(bg=background, fg=ink)
         for screen in self.screens.values():
-            screen.show(lit=online)
+            screen.show(palette=palette)
 
     def refresh_ports(self):
         ports = sorted(
@@ -520,8 +564,7 @@ class RT95GUI(tk.Tk):
                         self.ui_events.put(("scan_progress", radio, index + 1, len(channels)))
                         if index + 1 < len(channels):
                             command_queue.put(("scan_name", (channels, index + 1)))
-                elif kind == "memory_step":
-                    channels, direction = value
+                elif kind in ("memory_step", "memory_select"):
                     status = radio.request_status(timeout=2.0)
                     if status.selected_vfo not in ("A", "B"):
                         raise RuntimeError("Radio did not report a valid selected VFO")
@@ -529,7 +572,10 @@ class RT95GUI(tk.Tk):
                     current = live.channel_a if status.selected_vfo == "A" else live.channel_b
                     if current is None:
                         raise RuntimeError(f"VFO {status.selected_vfo} is not in memory mode")
-                    target = next_memory_channel(channels, current, direction)
+                    if kind == "memory_select":
+                        target = value
+                    else:
+                        target = next_memory_channel(value[0], current, value[1])
                     for digit in f"{target:03d}":
                         if not running.is_set():
                             raise ConnectionError("Disconnected during channel entry")
@@ -551,7 +597,7 @@ class RT95GUI(tk.Tk):
             except Exception as exc:
                 if kind in ("scan_bitmap", "scan_name"):
                     self.ui_events.put(("scan_error", radio, str(exc)))
-                elif kind == "memory_step":
+                elif kind in ("memory_step", "memory_select"):
                     self.ui_events.put(("memory_step_error", radio, str(exc)))
                 elif kind == "identify":
                     self.ui_events.put(("identity_error", radio, str(exc)))
@@ -641,13 +687,28 @@ class RT95GUI(tk.Tk):
         self.command_queue.put(("memory_step", (self.memory_channels, direction)))
         self.activity_text.set("Changing channel; waiting for radio confirmation...")
 
+    def select_memory(self, channel):
+        if not self.connected or self.memory_step_pending or channel not in self.memory_channels:
+            return
+        self.memory_step_pending = True
+        self._update_memory_buttons()
+        self.command_queue.put(("memory_select", channel))
+        self.activity_text.set(f"Selecting channel {channel:03d}; waiting for radio confirmation...")
+
     def _update_memory_buttons(self):
-        state = (
-            tk.NORMAL if self.connected and len(self.memory_channels) > 1
-            and not self.memory_step_pending else tk.DISABLED
-        )
+        ready = self.connected and not self.memory_step_pending
+        state = tk.NORMAL if ready and len(self.memory_channels) > 1 else tk.DISABLED
         self.memory_down_button.configure(state=state)
         self.memory_up_button.configure(state=state)
+        self.memory_list.set_enabled(ready)
+
+    def _highlight_memory(self):
+        current = None
+        if self.live_state is not None:
+            current = {
+                "A": self.live_state.channel_a, "B": self.live_state.channel_b,
+            }.get(self.vfo_text.get())
+        self.memory_list.set_active(current)
 
     def _set_keypad_state(self, state):
         for button in self.key_buttons + self.special_buttons:
@@ -699,6 +760,7 @@ class RT95GUI(tk.Tk):
         self.memory_channels = ()
         self.memory_step_pending = False
         self.live_state = None
+        self.memory_list.set_channels((), {})
         self.memory_scan_text.set("Memory names: not loaded")
         self.identity_text.set("Radio identification: —")
         self.settings_text.set("Volume / squelch / dual watch: —")
@@ -802,11 +864,13 @@ class RT95GUI(tk.Tk):
 
                 elif kind == "channel_name" and self.radio is event[1]:
                     self.channel_names[event[2]] = event[3]
+                    self.memory_list.set_name(event[2], event[3])
                     if self.live_state is not None:
                         self._display_live_state(self.live_state)
 
                 elif kind == "programmed_channels" and self.radio is event[1]:
                     self.memory_channels = event[2]
+                    self.memory_list.set_channels(event[2], self.channel_names)
                     self._update_memory_buttons()
 
                 elif kind == "scan_progress" and self.radio is event[1]:

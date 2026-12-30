@@ -1,11 +1,13 @@
 import queue
+import tempfile
 import threading
 import tkinter as tk
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from rt95_gui import RT95GUI
+from rt95_gui import RT95GUI, load_lcd_theme, save_lcd_theme
 from rt95_protocol import RT95Key, RT95Protocol
 
 
@@ -93,6 +95,19 @@ class KeyCommandTests(unittest.TestCase):
         radio.request_status.assert_called_once_with(timeout=2.0)
         self.assertEqual(gui.ui_events.get_nowait()[0], "command_sent")
         self.assertEqual(gui.ui_events.get_nowait(), ("status_request_complete", status))
+
+
+class ThemePersistenceTests(unittest.TestCase):
+    def test_saved_theme_is_restored_and_bad_files_fall_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "theme"
+            self.assertEqual(load_lcd_theme(path), "Amber")
+            save_lcd_theme(path, "Dark")
+            self.assertEqual(load_lcd_theme(path), "Dark")
+            path.write_text("Purple", encoding="utf-8")
+            self.assertEqual(load_lcd_theme(path), "Amber")
+            path.write_bytes(b"\xff")
+            self.assertEqual(load_lcd_theme(path), "Amber")
 
 
 class KeypadLayoutTests(unittest.TestCase):

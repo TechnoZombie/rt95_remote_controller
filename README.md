@@ -1,9 +1,10 @@
 # RETEVIS RT-95 Remote Controller
 
 <div style="text-align:center">
-  <img src="images/01.png" width="50%" alt="rt95 remote control gui">
+  <img src="images/02.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
+  <img src="images/03.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
+  <img src="images/04.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
 </div>
-
 
 A Python desktop application for remotely operating and monitoring a Retevis
 RT-95 through its microphone-port programming cable. It provides a virtual
@@ -32,11 +33,17 @@ on that radio.
   enters the three-digit channel number and reads back the result. This is a
   temporary emulation/workaround: the physical microphone's UP and DOWN
   buttons use dedicated lines on the RJ45 plug rather than keypad commands.
+- The scrollable `MEMORY LIST` grid has a button for every programmed channel,
+  three per row, labelled with its name (`CH005` style if it has none).
+  Pressing one enters its number on the selected VFO, which must be in memory
+  mode, and confirms the result with the radio. The current channel is highlighted.
 - `STATUS` requests an immediate status and live-state update.
 
 The window is styled like a dual-band mobile radio: an LCD shows A and B side by
 side (`MAIN` marks the selected VFO, `BUSY` marks COS activity) and lights up
-when connected, with a hand-microphone keypad beside it.
+when connected, with a hand-microphone keypad beside it. The `DISPLAY` selector
+switches the LCD between amber (default), white and dark backgrounds. The choice
+is remembered in `.rt95_lcd_theme` in your user folder.
 
 ### Monitoring
 
