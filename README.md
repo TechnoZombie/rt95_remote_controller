@@ -32,7 +32,11 @@ on that radio.
   enters the three-digit channel number and reads back the result. This is a
   temporary emulation/workaround: the physical microphone's UP and DOWN
   buttons use dedicated lines on the RJ45 plug rather than keypad commands.
-- `Request status now` requests an immediate status and live-state update.
+- `STATUS` requests an immediate status and live-state update.
+
+The window is styled like a dual-band mobile radio: an LCD shows A and B side by
+side (`MAIN` marks the selected VFO, `BUSY` marks COS activity) and lights up
+when connected, with a hand-microphone keypad beside it.
 
 ### Monitoring
 
@@ -91,7 +95,8 @@ other software using the port before connecting.
 ## How it works
 
 `rt95_gui.py` contains the Tkinter interface and queues radio operations on a
-worker thread. `rt95_protocol.py` handles serial transport, status frames,
+worker thread. `rt95_widgets.py` draws the LCD and front-panel keys.
+`rt95_protocol.py` handles serial transport, status frames,
 16-byte block reads and decoding. The GUI polls approximately every two seconds;
 background scans and channel-detail reads are interleaved with other work.
 

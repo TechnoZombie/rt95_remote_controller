@@ -15,6 +15,10 @@ from rt95_protocol import (
     MEMORY_BITMAP_ADDRESS, READ_BLOCK_SIZE, RT95ChannelDetails, RT95Key,
     RT95LiveState, RT95Protocol, RT95Settings, RT95Status, programmed_channels,
 )
+from rt95_widgets import (
+    ACCENT, BEZEL, CHASSIS, EDGE, FONT, LCD_DARK, LCD_LIT, LED_OFF, LED_ON, MUTED,
+    PANEL, TEXT, PanelButton, VfoScreen,
+)
 
 
 APP_TITLE = "RT-95 Control"
@@ -51,8 +55,9 @@ class RT95GUI(tk.Tk):
         super().__init__()
 
         self.title(APP_TITLE)
-        self.geometry("1020x780")
-        self.minsize(850, 720)
+        self.geometry("1080x720")
+        self.minsize(1040, 710)
+        self.configure(bg=CHASSIS)
 
         self.radio: Optional[RT95Protocol] = None
         self.connected = False
@@ -70,6 +75,7 @@ class RT95GUI(tk.Tk):
         self.memory_step_pending = False
         self.monitor_pending = False
         self.live_state: Optional[RT95LiveState] = None
+        self.channel_details: dict[str, RT95ChannelDetails] = {}
 
         self.connection_text = tk.StringVar(value="Disconnected")
         self.port_text = tk.StringVar()
@@ -101,199 +107,241 @@ class RT95GUI(tk.Tk):
         except tk.TclError:
             pass
 
-        style.configure("Title.TLabel", font=("Segoe UI", 17, "bold"))
-        style.configure("Section.TLabelframe.Label", font=("Segoe UI", 10, "bold"))
-        style.configure("StatusValue.TLabel", font=("Segoe UI", 15, "bold"))
-        style.configure("Key.TButton", font=("Segoe UI", 12, "bold"), padding=(8, 6))
-        style.configure("Action.TButton", font=("Segoe UI", 10, "bold"), padding=(10, 7))
-        style.configure("Muted.TLabel", foreground="#666666")
+        style.configure(
+            "Radio.TCombobox", fieldbackground=BEZEL, background=PANEL, foreground=TEXT,
+            arrowcolor=ACCENT, bordercolor=EDGE, lightcolor=EDGE, darkcolor=EDGE,
+            padding=6,
+        )
+        style.map(
+            "Radio.TCombobox",
+            fieldbackground=[("disabled", PANEL), ("readonly", BEZEL)],
+            foreground=[("disabled", MUTED), ("readonly", TEXT)],
+            selectbackground=[("readonly", BEZEL)],
+            selectforeground=[("readonly", TEXT)],
+        )
+        for option, value in (("background", BEZEL), ("foreground", TEXT),
+                              ("selectBackground", ACCENT), ("selectForeground", BEZEL)):
+            self.option_add(f"*TCombobox*Listbox.{option}", value)
+
+    @staticmethod
+    def _label(parent, *, size=10, weight="normal", colour=TEXT, **options):
+        return tk.Label(
+            parent, bg=parent["bg"], fg=colour, font=(FONT, size, weight), **options
+        )
+
+    @staticmethod
+    def _panel(parent, colour=PANEL, **options):
+        return tk.Frame(
+            parent, bg=colour, highlightthickness=1, highlightbackground=EDGE, **options
+        )
 
     def _build_ui(self):
-        root = ttk.Frame(self, padding=14)
+        root = tk.Frame(self, bg=CHASSIS, padx=16, pady=12)
         root.pack(fill=tk.BOTH, expand=True)
 
-        header = ttk.Frame(root)
-        header.pack(fill=tk.X, pady=(0, 12))
-        ttk.Label(header, text="Retevis RT-95", style="Title.TLabel").pack(side=tk.LEFT)
-        ttk.Label(header, text="Control Panel  •  v0.1", style="Muted.TLabel").pack(
-            side=tk.RIGHT, anchor=tk.S
-        )
+        self._build_header(root)
 
-        connection = ttk.LabelFrame(
-            root, text="Connection", padding=10, style="Section.TLabelframe"
-        )
-        connection.pack(fill=tk.X, pady=(0, 10))
-
-        ttk.Label(connection, text="Serial port:").grid(row=0, column=0, sticky=tk.W)
-        self.port_combo = ttk.Combobox(
-            connection, textvariable=self.port_text, state="readonly", width=18
-        )
-        self.port_combo.grid(row=0, column=1, padx=(8, 6), sticky=tk.W)
-
-        ttk.Button(connection, text="Refresh", command=self.refresh_ports).grid(
-            row=0, column=2, padx=4
-        )
-
-        self.connect_button = ttk.Button(
-            connection, text="Connect", style="Action.TButton", command=self.connect_radio
-        )
-        self.connect_button.grid(row=0, column=3, padx=(10, 4))
-
-        self.disconnect_button = ttk.Button(
-            connection, text="Disconnect", command=self.disconnect_radio, state=tk.DISABLED
-        )
-        self.disconnect_button.grid(row=0, column=4, padx=4)
-
-        ttk.Label(connection, text="State:").grid(
-            row=1, column=0, sticky=tk.W, pady=(9, 0)
-        )
-        self.connection_indicator = ttk.Label(
-            connection, textvariable=self.connection_text, font=("Segoe UI", 10, "bold")
-        )
-        self.connection_indicator.grid(
-            row=1, column=1, columnspan=4, sticky=tk.W, pady=(9, 0)
-        )
-
-        body = ttk.Frame(root)
-        body.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
-        body.columnconfigure(0, weight=3)
-        body.columnconfigure(1, weight=2)
+        body = tk.Frame(root, bg=CHASSIS)
+        body.pack(fill=tk.BOTH, expand=True, pady=10)
+        body.columnconfigure(0, weight=1)
         body.rowconfigure(0, weight=1)
-        status_frame = ttk.LabelFrame(
-            body, text="Radio monitor", padding=10, style="Section.TLabelframe"
+        self._build_faceplate(body)
+        self._build_microphone(body)
+
+        activity = self._panel(root, padx=12, pady=6)
+        activity.pack(fill=tk.X)
+        summary = tk.Frame(activity, bg=PANEL)
+        summary.pack(fill=tk.X)
+        self._label(summary, textvariable=self.last_command_text, weight="bold").pack(
+            side=tk.LEFT
         )
-        status_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-
-        status_grid = ttk.Frame(status_frame)
-        status_grid.pack(fill=tk.X)
-
-        self._status_cell(status_grid, "Selected VFO", self.vfo_text, 0, 0)
-        self._status_cell(status_grid, "COS A", self.cos_a_text, 0, 1)
-        self._status_cell(status_grid, "COS B", self.cos_b_text, 0, 2)
-        self._status_cell(status_grid, "A channel", self.channel_a_text, 1, 0)
-        self._status_cell(status_grid, "B channel", self.channel_b_text, 1, 1)
-
-        for caption, variable in (("A operating settings", self.detail_a_text),
-                                  ("B operating settings", self.detail_b_text)):
-            details = ttk.LabelFrame(status_frame, text=caption, padding=8)
-            details.pack(fill=tk.X, pady=(8, 0))
-            ttk.Label(
-                details, textvariable=variable, justify=tk.LEFT, wraplength=430,
-            ).pack(anchor=tk.W)
-
-        ttk.Label(status_frame, textvariable=self.settings_text, justify=tk.LEFT).pack(
-            anchor=tk.W, pady=(8, 0)
+        self._label(summary, textvariable=self.last_result_text, colour=MUTED).pack(
+            side=tk.RIGHT
         )
-        ttk.Label(status_frame, textvariable=self.identity_text, style="Muted.TLabel").pack(
-            anchor=tk.W, pady=(4, 0)
+        self._label(
+            activity, textvariable=self.activity_text, colour=MUTED, anchor=tk.W,
+            justify=tk.LEFT, wraplength=980,
+        ).pack(fill=tk.X)
+
+        self._bind_display()
+
+    def _build_header(self, root):
+        header = tk.Frame(root, bg=CHASSIS)
+        header.pack(fill=tk.X)
+
+        brand = tk.Frame(header, bg=CHASSIS)
+        brand.pack(side=tk.LEFT)
+        self._label(brand, text="RETEVIS", size=18, weight="bold").pack(side=tk.LEFT)
+        self._label(
+            brand, text=" RT-95", size=18, weight="bold", colour=ACCENT
+        ).pack(side=tk.LEFT)
+        self._label(
+            brand, text="DUAL BAND  •  REMOTE CONTROL", size=8, weight="bold", colour=MUTED
+        ).pack(side=tk.LEFT, padx=14, pady=(8, 0))
+
+        status = tk.Frame(header, bg=CHASSIS)
+        status.pack(side=tk.RIGHT)
+        self.connection_led = tk.Canvas(
+            status, width=14, height=14, bg=CHASSIS, highlightthickness=0
         )
-        keypad_frame = ttk.LabelFrame(
-            body, text="Radio keypad", padding=10, style="Section.TLabelframe"
+        self.connection_led.pack(side=tk.LEFT, padx=(0, 8))
+        self._label(status, textvariable=self.connection_text, weight="bold").pack(
+            side=tk.LEFT
         )
-        keypad_frame.grid(row=0, column=1, sticky="nsew")
 
-        keypad = ttk.Frame(keypad_frame)
-        keypad.pack(anchor=tk.CENTER, pady=4)
+        connection = self._panel(root, padx=12, pady=8)
+        connection.pack(fill=tk.X, pady=(10, 0))
+        self._label(
+            connection, text="SERIAL PORT", size=8, weight="bold", colour=MUTED
+        ).pack(side=tk.LEFT, padx=(0, 10))
+        self.port_combo = ttk.Combobox(
+            connection, textvariable=self.port_text, state="readonly", width=48,
+            style="Radio.TCombobox",
+        )
+        self.port_combo.pack(side=tk.LEFT)
+        PanelButton(
+            connection, "REFRESH", self.refresh_ports, width=90, height=36
+        ).pack(side=tk.LEFT, padx=8)
+        self.disconnect_button = PanelButton(
+            connection, "DISCONNECT", self.disconnect_radio, width=120, height=36,
+            state=tk.DISABLED,
+        )
+        self.disconnect_button.pack(side=tk.RIGHT)
+        self.connect_button = PanelButton(
+            connection, "CONNECT", self.connect_radio, width=120, height=36,
+            fill="#c96f00", foreground="#ffffff",
+        )
+        self.connect_button.pack(side=tk.RIGHT, padx=8)
 
-        key_layout = [
-            [("1", "1"), ("2", "2"), ("3", "3")],
-            [("4", "4"), ("5", "5"), ("6", "6")],
-            [("7", "7"), ("8", "8"), ("9", "9")],
-            [("*", "*"), ("0", "0"), ("#", "#")],
-        ]
+    def _build_faceplate(self, body):
+        faceplate = self._panel(body, padx=14, pady=14)
+        faceplate.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 
-        for row_index, row in enumerate(key_layout):
-            for col_index, (label, key) in enumerate(row):
-                ttk.Button(
-                    keypad,
-                    text=label,
-                    style="Key.TButton",
-                    width=8,
-                    command=lambda value=key: self.send_key(value),
-                    state=tk.DISABLED,
-                ).grid(row=row_index, column=col_index, padx=5, pady=3, sticky="nsew")
+        bezel = tk.Frame(faceplate, bg=BEZEL, padx=10, pady=10)
+        bezel.pack(fill=tk.BOTH, expand=True)
+        bezel.columnconfigure((0, 2), weight=1, uniform="vfo")
+        bezel.rowconfigure(0, weight=1)
+        self.screens = {"A": VfoScreen(bezel, "A"), "B": VfoScreen(bezel, "B")}
+        self.screens["A"].grid(row=0, column=0, sticky="nsew")
+        tk.Frame(bezel, bg=BEZEL, width=3).grid(row=0, column=1, sticky="ns")
+        self.screens["B"].grid(row=0, column=2, sticky="nsew")
+
+        self.lcd_footer = tk.Frame(bezel, bg=LCD_DARK[0], padx=12, pady=6)
+        self.lcd_footer.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(3, 0))
+        for variable in (self.settings_text, self.identity_text):
+            tk.Label(
+                self.lcd_footer, textvariable=variable, bg=LCD_DARK[0], fg=LCD_DARK[1],
+                font=(FONT, 9, "bold"), anchor=tk.W, justify=tk.LEFT, wraplength=610,
+            ).pack(fill=tk.X)
+
+        controls = tk.Frame(faceplate, bg=PANEL)
+        controls.pack(fill=tk.X, pady=(14, 0))
+        controls.columnconfigure((0, 1, 2), weight=1, uniform="control")
+
+        self.memory_down_button = PanelButton(
+            controls, "▼  MEM.DOWN", lambda: self.step_memory(-1), height=46,
+            state=tk.DISABLED,
+        )
+        self.memory_up_button = PanelButton(
+            controls, "▲  MEM.UP", lambda: self.step_memory(1), height=46,
+            state=tk.DISABLED,
+        )
+        status_button = PanelButton(controls, "STATUS", self.request_status, height=46)
+        for column, button in enumerate(
+            (self.memory_down_button, self.memory_up_button, status_button)
+        ):
+            button.grid(row=0, column=column, sticky="ew", padx=4)
+
+        self._label(
+            faceplate, textvariable=self.memory_scan_text, size=9, colour=MUTED
+        ).pack(pady=(8, 0))
+
+    def _build_microphone(self, body):
+        microphone = self._panel(body, padx=14, pady=14)
+        microphone.grid(row=0, column=1, sticky="ns")
+        self._label(
+            microphone, text="DTMF MICROPHONE", size=9, weight="bold", colour=MUTED
+        ).pack()
+        grille = tk.Canvas(
+            microphone, width=200, height=44, bg=PANEL, highlightthickness=0
+        )
+        grille.pack(pady=(8, 12))
+        for y in range(6, 44, 10):
+            grille.create_line(30, y, 170, y, fill=BEZEL, width=4, capstyle=tk.ROUND)
+
+        keypad = tk.Frame(microphone, bg=PANEL)
+        keypad.pack()
 
         # Keep references so connection state can enable/disable every key.
         self.key_buttons = []
-        for child in keypad.winfo_children():
-            self.key_buttons.append(child)
+        for row_index, row in enumerate(("123", "456", "789", "*0#")):
+            for col_index, key in enumerate(row):
+                button = PanelButton(
+                    keypad, key, lambda value=key: self.send_key(value), width=58,
+                    height=50, font_size=14, state=tk.DISABLED,
+                )
+                button.grid(row=row_index, column=col_index, padx=3, pady=4)
+                self.key_buttons.append(button)
 
-        self.a_pa_button = ttk.Button(
-            keypad, text="PA", style="Action.TButton",
-            command=lambda: self.send_key(RT95Key.A_PA), state=tk.DISABLED, width=6
+        programmable = []
+        for row_index, (label, key) in enumerate((
+            ("PA", RT95Key.A_PA), ("PB", RT95Key.PB),
+            ("PC", RT95Key.PC), ("PD", RT95Key.PD),
+        )):
+            button = PanelButton(
+                keypad, label, lambda value=key: self.send_key(value), width=58,
+                height=50, fill="#4a3514", foreground=ACCENT, state=tk.DISABLED,
+            )
+            button.grid(row=row_index, column=3, padx=(12, 3), pady=4)
+            programmable.append(button)
+        self.a_pa_button, self.pb_button, self.pc_button, self.pd_button = programmable
+
+        self.ab_button = PanelButton(
+            keypad, "A/B", self.toggle_vfo, height=42, state=tk.DISABLED
         )
-        self.a_pa_button.grid(row=0, column=3, padx=(10, 5), pady=3, sticky="nsew")
+        self.ab_button.grid(row=4, column=0, columnspan=3, sticky="ew", padx=3, pady=(8, 0))
+        self.special_buttons = programmable + [self.ab_button]
 
-        self.pb_button = ttk.Button(
-            keypad, text="PB", style="Action.TButton",
-            command=lambda: self.send_key(RT95Key.PB), state=tk.DISABLED, width=6
+    def _bind_display(self):
+        """Mirror the state variables onto the LCD and connection LED."""
+        def watch(variable, update):
+            variable.trace_add("write", lambda *_: update())
+            update()
+
+        def show_vfo():
+            for side, screen in self.screens.items():
+                screen.show(selected=self.vfo_text.get() == side)
+
+        watch(self.vfo_text, show_vfo)
+        for side, channel, cos, detail in (
+            ("A", self.channel_a_text, self.cos_a_text, self.detail_a_text),
+            ("B", self.channel_b_text, self.cos_b_text, self.detail_b_text),
+        ):
+            screen = self.screens[side]
+            watch(channel, lambda s=screen, v=channel: s.show(channel=v.get()))
+            watch(cos, lambda s=screen, v=cos: s.show(cos=v.get()))
+            watch(detail, lambda s=side, v=detail: self._show_details(s, v.get()))
+        watch(self.connection_text, self._show_connection)
+
+    def _show_details(self, side: str, text: str):
+        details = self.channel_details.get(side)
+        # Any other text is a progress or error message, so old readings are hidden.
+        if details is not None and text != format_channel_details(details):
+            details = None
+        self.screens[side].show(details=details, message=text)
+
+    def _show_connection(self):
+        online = self.connection_text.get().startswith("Connected")
+        self.connection_led.delete("all")
+        self.connection_led.create_oval(
+            2, 2, 12, 12, fill=LED_ON if online else LED_OFF, width=0
         )
-        self.pb_button.grid(row=1, column=3, padx=(10, 5), pady=3, sticky="nsew")
-
-        self.pc_button = ttk.Button(
-            keypad, text="PC", style="Action.TButton",
-            command=lambda: self.send_key(RT95Key.PC), state=tk.DISABLED, width=6
-        )
-        self.pc_button.grid(row=2, column=3, padx=(10, 5), pady=3, sticky="nsew")
-
-        self.pd_button = ttk.Button(
-            keypad, text="PD", style="Action.TButton",
-            command=lambda: self.send_key(RT95Key.PD), state=tk.DISABLED, width=6
-        )
-        self.pd_button.grid(row=3, column=3, padx=(10, 5), pady=3, sticky="nsew")
-
-        self.ab_button = ttk.Button(
-            keypad, text="A/B", style="Action.TButton",
-            command=self.toggle_vfo, state=tk.DISABLED, width=6
-        )
-        self.ab_button.grid(row=4, column=0, columnspan=3, pady=(8, 0))
-
-        self.special_buttons = [
-            self.a_pa_button, self.pb_button, self.pc_button, self.pd_button, self.ab_button
-        ]
-
-        status_actions = ttk.Frame(keypad_frame)
-        status_actions.pack(anchor=tk.CENTER, pady=(12, 0))
-        self.memory_down_button = ttk.Button(
-            status_actions, text="MEM.DOWN",
-            command=lambda: self.step_memory(-1), state=tk.DISABLED,
-        )
-        self.memory_down_button.pack(side=tk.LEFT, padx=5)
-        self.memory_up_button = ttk.Button(
-            status_actions, text="MEM.UP",
-            command=lambda: self.step_memory(1), state=tk.DISABLED,
-        )
-        self.memory_up_button.pack(side=tk.LEFT, padx=5)
-        ttk.Button(
-            keypad_frame, text="Request status now", command=self.request_status
-        ).pack(anchor=tk.CENTER, pady=(8, 0))
-        ttk.Label(
-            keypad_frame, textvariable=self.memory_scan_text,
-            style="Muted.TLabel", wraplength=300,
-        ).pack(anchor=tk.CENTER, pady=(8, 0))
-
-        activity = ttk.LabelFrame(
-            root, text="Activity", padding=10, style="Section.TLabelframe"
-        )
-        activity.pack(fill=tk.X)
-
-        ttk.Label(activity, textvariable=self.last_command_text).pack(anchor=tk.W)
-        ttk.Label(
-            activity, textvariable=self.last_result_text, style="Muted.TLabel"
-        ).pack(anchor=tk.W, pady=(3, 0))
-        ttk.Label(
-            activity, textvariable=self.activity_text, style="Muted.TLabel",
-            wraplength=590
-        ).pack(anchor=tk.W, pady=(6, 0))
-
-    @staticmethod
-    def _status_cell(parent, caption, variable, row, column):
-        cell = ttk.Frame(parent, padding=(8, 2))
-        cell.grid(row=row, column=column, sticky=tk.W + tk.E)
-        ttk.Label(cell, text=caption, style="Muted.TLabel").pack(anchor=tk.W)
-        ttk.Label(cell, textvariable=variable, style="StatusValue.TLabel").pack(
-            anchor=tk.W, pady=(2, 0)
-        )
+        background, ink, _ = LCD_LIT if online else LCD_DARK
+        self.lcd_footer.configure(bg=background)
+        for label in self.lcd_footer.winfo_children():
+            label.configure(bg=background, fg=ink)
+        for screen in self.screens.values():
+            screen.show(lit=online)
 
     def refresh_ports(self):
         ports = sorted(
@@ -724,6 +772,7 @@ class RT95GUI(tk.Tk):
                         current = self.live_state.channel_a if slot == "A" else self.live_state.channel_b
                         if current == channel:
                             variable = self.detail_a_text if slot == "A" else self.detail_b_text
+                            self.channel_details[slot] = details
                             variable.set(format_channel_details(details))
 
                 elif kind == "radio_settings" and self.radio is event[1]:

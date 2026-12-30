@@ -214,7 +214,7 @@ class MonitorSchedulingTests(unittest.TestCase):
         gui = SimpleNamespace(
             radio=radio, connected=True, ui_events=events,
             live_state=RT95LiveState(32, None), detail_a_text=Mock(), detail_b_text=Mock(),
-            after=Mock(), _process_ui_events=Mock(),
+            after=Mock(), _process_ui_events=Mock(), channel_details={},
         )
         details = RT95ChannelDetails.from_record(channel_record())
         events.put(("channel_details", radio, "A", 31, details))
