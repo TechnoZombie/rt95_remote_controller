@@ -65,6 +65,8 @@ the radio changes while it is being queried.
 - A Retevis RT-95 and a compatible microphone-port serial programming cable.
 - Python 3 with Tkinter. Python 3.12 has been used with the application.
 - [pySerial](https://pyserial.readthedocs.io/).
+- Tested on Raspberry Pi 5 running Debian GNU/Linux 13 (trixie), and on
+  Windows 11.
 
 On Windows, from a PowerShell terminal in the project directory:
 
@@ -74,10 +76,21 @@ py -m venv .venv
 .\.venv\Scripts\python.exe .\rt95_gui.py
 ```
 
-Connect the cable and radio, select the appropriate COM port in the app, and
-click **Connect**. Use **Refresh** if the port is not listed. The connection
-uses 9600 baud, 8 data bits, no parity and one stop bit (9600 8N1). Close
-other software using the port before connecting.
+On a Raspberry Pi running Debian 13, from a terminal in the project directory:
+
+```bash
+sudo apt update
+sudo apt install python3-tk python3-serial
+python3 rt95_gui.py
+```
+
+Connect the cable and radio, select the radio's serial port in the app (for
+example, `COM3` on Windows or `/dev/ttyUSB0` or `/dev/ttyACM0` on Linux), and
+click **Connect**. Use **Refresh** if the port is not listed. On Linux, if
+access to the serial port is denied, add your account to the `dialout` group
+with `sudo usermod -aG dialout "$USER"`, then log out and back in. The
+connection uses 9600 baud, 8 data bits, no parity and one stop bit (9600 8N1).
+Close other software using the port before connecting.
 
 ## Limitations and safety
 
