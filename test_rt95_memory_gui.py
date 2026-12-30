@@ -27,7 +27,7 @@ class MemoryGuiTests(unittest.TestCase):
         gui._schedule_status_poll = lambda: RT95GUI._schedule_status_poll(gui)
         gui._handle_connected = lambda value: RT95GUI._handle_connected(gui, value)
         events.put(("connected", radio))
-        with patch("rt95_gui.threading.Thread") as thread:
+        with patch("rt95_core.threading.Thread") as thread:
             RT95GUI._process_ui_events(gui)
         thread.return_value.start.assert_called_once_with()
         self.assertEqual(gui.command_queue.get_nowait(), ("status", None))

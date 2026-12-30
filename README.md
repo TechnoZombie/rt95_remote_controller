@@ -1,5 +1,7 @@
 # RETEVIS RT-95 Remote Controller
 
+### **Desktop app**
+
 <div style="text-align:center">
   <img src="images/02.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
   <img src="images/03.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
@@ -9,6 +11,14 @@
 <img src="images/05.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">  
 <img src="images/06.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
 <img src="images/07.png" width="30%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
+</div>
+
+### **Android app**
+
+<div style="text-align:center">
+<img src="images/11.png" width="15%" style="margin: 0 0.5%;" alt="rt95 remote control gui">  
+<img src="images/12.png" width="15%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
+<img src="images/13.png" width="15%" style="margin: 0 0.5%;" alt="rt95 remote control gui">
 </div>
 
 A Python desktop application for remotely operating and monitoring a Retevis
@@ -98,6 +108,162 @@ with `sudo usermod -aG dialout "$USER"`, then log out and back in. The
 connection uses 9600 baud, 8 data bits, no parity and one stop bit (9600 8N1).
 Close other software using the port before connecting.
 
+## Android remote control
+
+The Android app in `android/` controls the radio through an HTTP API provided by
+the computer the cable is plugged into. Landscape mirrors the desktop layout;
+portrait places the memory list between the display and microphone.
+
+### 1. Start the API
+
+Use one of these (only one program can use the serial port and API port):
+
+```powershell
+# Desktop window plus API
+.\.venv\Scripts\python.exe .\rt95_gui.py --api
+
+# No window, for example a Raspberry Pi without a screen
+.\.venv\Scripts\python.exe .\rt95_server.py --serial COM3
+```
+
+On the Pi, use `python3 rt95_server.py --serial /dev/ttyUSB0`. `--serial` is
+optional because the app can also choose a port and connect. `--api-port`
+(default 8095) and `--api-host` (default all interfaces) work with both.
+
+### Access token
+
+The Android app must use the same token as the server. On first startup, the
+server generates a token in `.rt95_api_token` in the server user's home folder.
+To display it on the computer running the server:
+
+```powershell
+# Windows PowerShell
+Get-Content "$HOME\.rt95_api_token"
+```
+
+```bash
+# Raspberry Pi / Linux
+cat ~/.rt95_api_token
+```
+
+Alternatively, set `RT95_API_TOKEN` **before starting the server**. Use a
+long, randomly generated token consisting of printable ASCII characters without
+spaces; the minimum is eight characters. For example, replace the placeholder
+below with your own token:
+
+```powershell
+# Windows PowerShell: valid for this terminal and programs started from it
+$env:RT95_API_TOKEN = 'YOUR_RANDOM_TOKEN'
+.\.venv\Scripts\python.exe .\rt95_gui.py --api
+```
+
+```bash
+# Raspberry Pi / Linux: valid for this shell and programs started from it
+export RT95_API_TOKEN='YOUR_RANDOM_TOKEN'
+python3 rt95_server.py --serial /dev/ttyUSB0
+```
+
+The environment variable takes precedence over the file but **does not change
+it**. Restart the server after changing the variable. A server launched from an
+IDE or another terminal only sees the environment of that process; set the
+variable in its launch environment, or use the generated file token instead.
+Keep tokens private and out of version control.
+
+To start the headless server at boot on a Pi, create
+`/etc/systemd/system/rt95.service`, adjusting the user and paths:
+
+```ini
+[Unit]
+Description=RT-95 remote control server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/rt95_remote_controller
+ExecStart=/usr/bin/python3 rt95_server.py --serial /dev/ttyUSB0
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run `sudo systemctl enable --now rt95`. By default this service uses
+`/home/pi/.rt95_api_token`, not the home folder of the user running `sudo`.
+Shell exports do not automatically reach systemd services.
+
+To supply a custom token to systemd instead, create a protected directory and
+edit a token file:
+
+```bash
+sudo install -d -m 700 /etc/rt95
+sudoedit /etc/rt95/token.env
+sudo chmod 600 /etc/rt95/token.env
+```
+
+Add `RT95_API_TOKEN=YOUR_RANDOM_TOKEN` to that file, replacing the placeholder.
+Then run `sudo systemctl edit rt95` and add:
+
+```ini
+[Service]
+EnvironmentFile=/etc/rt95/token.env
+```
+
+Restart with `sudo systemctl restart rt95`. The service now uses the custom
+token instead of the generated file token.
+
+### 2. Build and install the app
+
+Android 8.0 or newer is required on the phone. To build the debug APK, install
+Android Studio (including the Android SDK Platform 36 and platform tools) and a
+JDK. JDK 21 has been used with this project. The Gradle wrapper downloads the
+configured Gradle version and dependencies on the first build.
+
+Open the `android` folder as a project in Android Studio and use **Build > Build
+Bundle(s) / APK(s) > Build APK(s)**, or run the wrapper from a terminal:
+
+```powershell
+# Windows PowerShell, from the repository root
+cd android
+.\gradlew.bat :app:assembleDebug
+```
+
+```bash
+# Linux, from the repository root
+cd android
+./gradlew :app:assembleDebug
+```
+
+The resulting file is `android/app/build/outputs/apk/debug/app-debug.apk`.
+This is a debug-signed APK, not a Play Store release build.
+
+If the SDK cannot be found, set `ANDROID_HOME` to its location, or configure
+`sdk.dir` in the ignored `android/local.properties` file. Android Studio normally
+configures this when the project is opened. Make sure `JAVA_HOME` points to the
+JDK if Gradle cannot find it.
+
+Copy the APK to the phone and open it, allowing installation from that source
+when prompted. Alternatively, enable USB debugging, connect the phone and run
+the following from the `android` folder, with `adb` on your PATH:
+
+```powershell
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+```
+
+On Linux, use `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
+The `-r` option updates an existing installation when its signing key matches.
+
+### 3. Connect
+
+In the app, enter the server's LAN IP address (or its VPN address when away),
+the port and the token. Allow inbound TCP 8095 through the server's firewall.
+
+**Security:** traffic, including the token, is unencrypted HTTP. Use it only on
+a trusted LAN or through a VPN, and never port-forward it to the internet.
+
+A command accepted by the server is only queued; the app displays what the radio
+reports afterwards. Commands are never retried automatically.
+
 ## Limitations and safety
 
 - There is no audio transport or PTT control in the application. The
@@ -120,8 +286,9 @@ Close other software using the port before connecting.
 
 ## How it works
 
-`rt95_gui.py` contains the Tkinter interface and queues radio operations on a
-worker thread. `rt95_widgets.py` draws the LCD and front-panel keys.
+`rt95_core.py` holds the radio session and queues radio operations on a worker
+thread. `rt95_gui.py` is its Tkinter interface, `rt95_server.py` its HTTP API
+and headless runner, and `rt95_widgets.py` draws the LCD and front-panel keys.
 `rt95_protocol.py` handles serial transport, status frames,
 16-byte block reads and decoding. The GUI polls approximately every two seconds;
 background scans and channel-detail reads are interleaved with other work.

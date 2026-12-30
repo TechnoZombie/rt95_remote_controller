@@ -1,3 +1,4 @@
+import os
 import queue
 import tempfile
 import threading
@@ -88,7 +89,7 @@ class KeyCommandTests(unittest.TestCase):
         gui.worker_running.set()
         gui.command_queue.put(("toggle_vfo", None))
         gui.command_queue.put(None)
-        with patch("rt95_gui.time.sleep") as sleep:
+        with patch("rt95_core.time.sleep") as sleep:
             RT95GUI._command_worker(gui)
         radio.toggle_vfo.assert_called_once_with()
         sleep.assert_called_once_with(0.35)
@@ -111,6 +112,20 @@ class ThemePersistenceTests(unittest.TestCase):
 
 
 class KeypadLayoutTests(unittest.TestCase):
+    def test_window_icon_loads_independently_of_working_directory(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(RT95GUI, "refresh_ports"):
+            previous = Path.cwd()
+            try:
+                os.chdir(folder)
+                try:
+                    gui = RT95GUI()
+                except tk.TclError as exc:
+                    self.skipTest(f"Tk is unavailable: {exc}")
+            finally:
+                os.chdir(previous)
+            self.addCleanup(gui.destroy)
+            self.assertEqual([icon.width() for icon in gui._window_icons], [64, 32])
+
     def test_programmable_keys_are_to_the_right_and_ab_is_below(self):
         with patch.object(RT95GUI, "refresh_ports"), patch.object(RT95GUI, "toggle_vfo") as toggle:
             try:
